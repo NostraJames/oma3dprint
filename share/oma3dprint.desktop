@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Oma3dprint
+Comment=Slice models for a Bambu Lab A1, send them to print, and watch them print
+Comment[da]=Slice modeller til en Bambu Lab A1, send dem til print, og følg printet
+Exec=oma3dprint %f
+Icon=oma3dprint
+Terminal=false
+Categories=Graphics;3DGraphics;
+MimeType=model/stl;model/3mf;application/vnd.ms-3mfdocument;
+StartupWMClass=oma3dprint

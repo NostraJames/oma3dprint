@@ -1,0 +1,36 @@
+#!/bin/bash
+here="$(dirname "$0")"
+printf '%s\n' "$@" > "$here/args"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --outputdir) out="$2"; shift ;;
+    --export-3mf) name="$2"; shift ;;
+    --load-settings) cp "${2#*;}" "$here/process.json"; shift ;;
+  esac
+  shift
+done
+if [ -e "$here/FAIL" ]; then
+  echo '{"return_code": -50, "error_string": "Nothing to be sliced"}' > "$out/result.json"
+  exit 206
+fi
+work="$(mktemp -d)"
+mkdir -p "$work/Metadata"
+cat > "$work/Metadata/plate_1.gcode" <<'GCODE'
+; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+; FEATURE: Outer wall
+G1 Z0.2
+G1 X100 Y100 F3000
+G1 X120 Y100 E1
+G1 X120 Y120 E1
+; CHANGE_LAYER
+; Z_HEIGHT: 0.4
+; FEATURE: Outer wall
+G1 Z0.4
+G1 X100 Y100
+G1 X120 Y100 E1
+G1 X120 Y120 E1
+GCODE
+echo '<config><plate><metadata key="prediction" value="4380"/><metadata key="weight" value="12.34"/></plate></config>' > "$work/Metadata/slice_info.config"
+(cd "$work" && bsdtar --format zip -cf "$out/$name" Metadata)
+rm -rf "$work"

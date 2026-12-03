@@ -1,0 +1,14 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="PlateView.qml">PlateView.qml</file>
+        <file alias="PrinterView.qml">PrinterView.qml</file>
+        <file alias="oma3dprint.svg">../share/oma3dprint.svg</file>
+        <file alias="shaders/toolpath.vert">shaders/toolpath.vert</file>
+        <file alias="shaders/toolpath.frag">shaders/toolpath.frag</file>
+        <file alias="shaders/flat.vert">shaders/flat.vert</file>
+        <file alias="shaders/flat.frag">shaders/flat.frag</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>
