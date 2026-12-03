@@ -101,7 +101,22 @@ main() {
     fi
 
     step "Building (a minute or two)"
-    cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" >/dev/null
+    mkdir -p "$cache"
+    # On some machines CMake now and then fails to find a Qt module that is
+    # plainly installed, and finds it on the next try; so it gets three.
+    local attempt
+    for attempt in 1 2 3; do
+        rm -rf -- "$src/build"
+        if cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+               >"$cache/configure.log" 2>&1; then
+            break
+        fi
+        if (( attempt == 3 )); then
+            cat "$cache/configure.log" >&2
+            die "CMake couldn't set up the build; its log is in $cache/configure.log"
+        fi
+        say "CMake couldn't find part of Qt; trying again ($attempt of 3 failed)."
+    done
     cmake --build "$src/build" --target "$app" -j"$(nproc)"
 
     step "Installing into $prefix"
