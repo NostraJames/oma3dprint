@@ -62,6 +62,17 @@ ApplicationWindow {
         }
     }
 
+    // Watching the print is the step after sending, so Escape goes back to
+    // the plate. It never stops a print.
+    Shortcut {
+        sequence: "Escape"
+        enabled: app.view === "printer" && printerView.escapeFree
+        onActivated: {
+            app.openingDecided = true
+            app.show("plate")
+        }
+    }
+
     Connections {
         target: backend
         // Sent means the printer has started it: watch it.

@@ -41,6 +41,9 @@ Item {
 
     // Bare keys stay out of the way while the settings' fields take typing.
     readonly property bool keysFree: win.visible && !settings.opened
+    // Escape is the window's, to go back to the plate, unless a popup is
+    // open to take it.
+    readonly property bool escapeFree: keysFree && !help.opened
 
     Shortcut { sequence: "?"; enabled: win.keysFree; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: win.keysFree; onActivated: Qt.quit() }
@@ -55,7 +58,7 @@ Item {
     onVisibleChanged: if (visible && monitor.connection === "setup") settings.open()
 
     function zoomBy(factor) {
-        zoom = Math.max(0.4, Math.min(5, zoom * factor))
+        zoom = Math.max(0.5, Math.min(8, zoom * factor))
     }
 
     function number(value) {
@@ -164,15 +167,30 @@ Item {
         }
     }
 
+    // In a narrow window the readouts stack, so the model moves out from
+    // under them, as on the plate: beside them in a wide tile, below them in a
+    // tall one, whichever shows it larger.
+    readonly property real textWidth: Math.min(hud.width * 0.5,
+        Math.max(px(190), activityLabel.implicitWidth, jobLabel.visible ? jobLabel.implicitWidth : 0,
+                 px(16) + linkCaption.implicitWidth))
+    readonly property real roomBeside: hud.width - textWidth - px(16)
+    // How tall the readouts stand when stacked above the model: the title,
+    // the link and one row of gauges.
+    readonly property real stackedHeight: px(26) * 1.4 + (jobLabel.visible ? px(22) * 1.4 + px(6) : 0)
+                                          + px(20) + Math.max(px(8), px(12) * 1.4) + px(18) + nozzleGauge.implicitHeight
+    readonly property bool modelBeside: narrow && Math.min(roomBeside, hud.y + progress.y - px(12))
+                                                  > Math.min(width, progress.y - stackedHeight - px(24))
+
     Q3D.View3D {
         id: view
         objectName: "view"
-        // Between the readouts at the top and the progress at the bottom, so
-        // the model is framed where nothing covers it.
-        anchors.left: parent.left
-        anchors.right: parent.right
-        y: hud.y + topBand.y + topBand.height + win.px(12)
-        height: Math.max(win.px(120), hud.y + progress.y - win.px(12) - y)
+        // As on the plate: in a big window the model sits dead centre, with
+        // the readouts in the corners around it. In a narrow one it moves out
+        // from under them, beside them in a wide tile, below them in a tall one.
+        x: win.modelBeside && !win.rightToLeft ? win.width - hud.x - win.roomBeside : 0
+        width: win.modelBeside ? hud.x + win.roomBeside : win.width
+        y: win.narrow && !win.modelBeside ? hud.y + topBand.y + topBand.height + win.px(12) : 0
+        height: win.narrow ? Math.max(win.px(120), hud.y + progress.y - win.px(12) - y) : win.height
 
         environment: Q3D.SceneEnvironment {
             // The window shows through, and colors go out as the theme gives
@@ -252,6 +270,14 @@ Item {
 
         WheelHandler {
             onWheel: (wheel) => win.zoomBy(wheel.angleDelta.y > 0 ? 1.1 : 1 / 1.1)
+        }
+
+        // A touchpad pinch zooms too.
+        PinchHandler {
+            target: null
+            property real startZoom: 1
+            onActiveChanged: if (active) startZoom = win.zoom
+            onActiveScaleChanged: if (active) win.zoom = Math.max(0.5, Math.min(8, startZoom * activeScale))
         }
 
         // The model's own news, in the middle when there is nothing to turn.
@@ -350,8 +376,8 @@ Item {
         GridLayout {
             id: topBand
             anchors.left: parent.left
-            anchors.right: parent.right
             anchors.top: parent.top
+            width: win.modelBeside ? win.textWidth : parent.width
             columns: win.narrow ? 1 : 2
             columnSpacing: win.px(24)
             rowSpacing: win.px(20)
@@ -365,6 +391,7 @@ Item {
                 spacing: win.px(6)
 
                 Label {
+                    id: activityLabel
                     objectName: "activity"
                     Layout.fillWidth: true
                     text: win.activity
@@ -379,6 +406,7 @@ Item {
                     elide: Text.ElideRight
                 }
                 Label {
+                    id: jobLabel
                     objectName: "job"
                     Layout.fillWidth: true
                     text: monitor.jobName
@@ -405,6 +433,7 @@ Item {
                              : monitor.connection === "offline" ? win.warning : win.dim
                     }
                     Caption {
+                        id: linkCaption
                         objectName: "link"
                         // Long news, such as a refused access code, wraps
                         // rather than pushing the temperatures aside.
@@ -416,13 +445,17 @@ Item {
 
                 GridLayout {
                     id: gauges
-                    readonly property real barWidth: win.narrow ? Math.min(win.px(190), (topBand.width - columnSpacing) / 2)
-                                                                : win.px(190)
-                    columns: win.narrow ? 2 : 1
+                    // Side by side under the title when the model is below;
+                    // one above the other in the column beside it.
+                    readonly property bool paired: win.narrow && !win.modelBeside
+                    readonly property real barWidth: paired ? Math.min(win.px(190), (hud.width - columnSpacing) / 2)
+                                                            : Math.min(win.px(190), topBand.width)
+                    columns: paired ? 2 : 1
                     columnSpacing: win.px(24)
                     rowSpacing: win.px(18)
 
                     Gauge {
+                        id: nozzleGauge
                         objectName: "nozzle"
                         caption: qsTr("Nozzle")
                         value: monitor.nozzleTemp
@@ -648,6 +681,7 @@ Item {
                     { keys: "0", action: qsTr("Reset the view") },
                     { keys: "S", action: qsTr("Printer settings") },
                     { keys: "Tab", action: qsTr("Slice and send a model") },
+                    { keys: "Esc", action: qsTr("Back to the plate") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }
                 ]

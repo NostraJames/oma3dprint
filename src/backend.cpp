@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QColor>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -11,6 +12,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QXmlStreamReader>
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -91,6 +93,10 @@ Backend::Backend(const Paths &paths, QObject *parent) : QObject(parent), m_paths
         setSend("failed", kind, detail);
     });
 
+    connect(this, &Backend::modelChanged, this, &Backend::stepChanged);
+    connect(this, &Backend::sliceChanged, this, &Backend::stepChanged);
+    connect(this, &Backend::sendChanged, this, &Backend::stepChanged);
+
     m_settle.setSingleShot(true);
     // An export is written over a moment; the model is read once the folder
     // has been quiet for a little while.
@@ -124,6 +130,11 @@ void Backend::loadSettings() {
     m_supports = saved.value("supports").toBool(m_supports);
     m_plateType = qBound(0, int(plateTypes().indexOf(saved.value("plate").toString())), int(plateTypes().size()) - 1);
     m_slot = qBound(-1, saved.value("slot").toInt(m_slot), 3);
+    m_tuned = {};
+    const QJsonObject tuned = saved.value("tuned").toObject();
+    for (auto it = tuned.begin(); it != tuned.end(); ++it)
+        if (tunableValue(it.key(), it.value().toString()))
+            m_tuned.insert(it.key(), it.value().toString());
 
     // Its own printer once one is saved; until then the one set up in Print
     // HUD, or failing that in Plate, both of which sit beside its config.
@@ -139,7 +150,8 @@ void Backend::loadSettings() {
 void Backend::saveSettings() {
     writeJson(m_paths.config + "/settings.json",
               {{"quality", m_qualityName}, {"filament", m_filamentName}, {"infill", m_infill},
-               {"supports", m_supports}, {"plate", plateTypes().value(m_plateType)}, {"slot", m_slot}});
+               {"supports", m_supports}, {"plate", plateTypes().value(m_plateType)}, {"slot", m_slot},
+               {"tuned", m_tuned}});
 }
 
 void Backend::settingChanged() {
@@ -199,6 +211,79 @@ void Backend::setSupports(bool on) {
     settingChanged();
 }
 
+QStringList Backend::tunableKeys() {
+    return {"wall_loops", "top_shell_layers", "bottom_shell_layers", "sparse_infill_pattern",
+            "brim_type", "ironing_type", "seam_position"};
+}
+
+QStringList Backend::tunableValues(const QString &key) {
+    if (key == "sparse_infill_pattern")
+        return {"grid", "gyroid", "cubic", "honeycomb", "zig-zag"};
+    if (key == "brim_type")
+        return {"auto_brim", "no_brim", "outer_only", "brim_ears"};
+    if (key == "ironing_type")
+        return {"no ironing", "top"};
+    if (key == "seam_position")
+        return {"aligned", "back", "nearest", "random"};
+    return {};
+}
+
+bool Backend::tunableValue(const QString &key, const QString &value) {
+    if (!tunableKeys().contains(key))
+        return false;
+    const QStringList values = tunableValues(key);
+    if (!values.isEmpty())
+        return values.contains(value);
+    bool number = false;
+    const int n = value.toInt(&number);
+    return number && n >= (key == "wall_loops" ? 1 : 0) && n <= (key == "wall_loops" ? 10 : 20);
+}
+
+QJsonObject Backend::qualityPreset() const {
+    if (m_presetName != m_qualityName) {
+        m_presetName = m_qualityName;
+        m_preset = m_slicer.engine().isValid() ? m_slicer.engine().resolvedPreset("process", m_qualityName)
+                                               : QJsonObject();
+    }
+    return m_preset;
+}
+
+QString Backend::presetValue(const QString &key) const {
+    // What OrcaSlicer uses when a preset leaves one out.
+    static const QJsonObject fallback{{"wall_loops", "2"}, {"top_shell_layers", "5"},
+                                      {"bottom_shell_layers", "3"}, {"sparse_infill_pattern", "grid"},
+                                      {"brim_type", "auto_brim"}, {"ironing_type", "no ironing"},
+                                      {"seam_position", "aligned"}};
+    return qualityPreset().value(key).toString(fallback.value(key).toString());
+}
+
+QVariantMap Backend::tuned() const {
+    QVariantMap values;
+    for (const QString &key : tunableKeys())
+        values.insert(key, m_tuned.contains(key) ? m_tuned.value(key).toString() : presetValue(key));
+    return values;
+}
+
+void Backend::setTuned(const QString &key, const QString &value) {
+    if (!tunableKeys().contains(key))
+        return;
+    QJsonObject next = m_tuned;
+    next.remove(key);
+    if (tunableValue(key, value) && value != presetValue(key))
+        next.insert(key, value);
+    if (next == m_tuned)
+        return;
+    m_tuned = next;
+    settingChanged();
+}
+
+void Backend::resetTuned() {
+    if (m_tuned.isEmpty())
+        return;
+    m_tuned = {};
+    settingChanged();
+}
+
 void Backend::setPlateType(int index) {
     if (index == m_plateType || index < 0 || index >= plateTypes().size())
         return;
@@ -214,6 +299,106 @@ void Backend::setSlot(int slot) {
     m_slot = slot;
     saveSettings();
     emit settingsChanged();
+}
+
+// Colours
+
+QVariantList Backend::colorSlots() const {
+    QVariantList slotList;
+    for (int slot : m_colorSlots)
+        slotList << slot;
+    return slotList;
+}
+
+void Backend::setColorSlot(int color, int slot) {
+    if (color < 0 || color >= m_colorSlots.size() || slot < 0 || slot > 3)
+        return;
+    m_colorSlotsPicked = true;
+    if (m_colorSlots[color] == slot)
+        return;
+    m_colorSlots[color] = slot;
+    emit colorSlotsChanged();
+}
+
+void Backend::setSpools(const QVariantList &spools) {
+    m_spools = spools;
+    if (!m_colorSlotsPicked)
+        matchColorSlots();
+}
+
+void Backend::matchColorSlots() {
+    const QList<int> matched = matchSlots(m_mesh.colors, m_spools);
+    if (matched == m_colorSlots)
+        return;
+    m_colorSlots = matched;
+    emit colorSlotsChanged();
+}
+
+namespace {
+
+// How different two colours look: "redmean", a cheap stand-in for a
+// perceptual distance. Squared; 0 to about 585 000.
+double colorDistance(const QColor &a, const QColor &b) {
+    const double r = (a.red() + b.red()) / 2.0;
+    const double dr = a.red() - b.red(), dg = a.green() - b.green(), db = a.blue() - b.blue();
+    return (2 + r / 256) * dr * dr + 4 * dg * dg + (2 + (255 - r) / 256) * db * db;
+}
+
+} // namespace
+
+bool Backend::colorsClose(const QString &a, const QString &b) {
+    const QColor x(a), y(b);
+    // About a sixth of the way from black to white: shades of a colour
+    // pass, a different colour doesn't.
+    return x.isValid() && y.isValid() && colorDistance(x, y) < 120.0 * 120.0;
+}
+
+QList<int> Backend::matchSlots(const QStringList &colors, const QVariantList &spools) {
+    auto distance = colorDistance;
+    struct Pair {
+        int color, slot;
+        double distance;
+    };
+    QList<Pair> pairs;
+    QList<int> described;
+    // spools[0] is the spool on the side; 1 to 4 are the AMS lite's.
+    for (int slot = 0; slot < 4; ++slot) {
+        const QVariantMap spool = spools.value(slot + 1).toMap();
+        const QString color = spool.value("color").toString();
+        if (!spool.value("loaded").toBool() || color.isEmpty())
+            continue;
+        described << slot;
+        for (int c = 0; c < colors.size(); ++c)
+            pairs.append({c, slot, distance(QColor(colors[c]), QColor(color))});
+    }
+    std::stable_sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.distance < b.distance; });
+
+    QList<int> result(colors.size(), -1);
+    QList<bool> used(4, false);
+    for (const Pair &pair : std::as_const(pairs)) {
+        if (result[pair.color] >= 0 || used[pair.slot])
+            continue;
+        result[pair.color] = pair.slot;
+        used[pair.slot] = true;
+    }
+    // The rest: the slots not yet used, in order, then round again.
+    int next = 0;
+    for (int c = 0; c < colors.size(); ++c) {
+        if (result[c] >= 0)
+            continue;
+        int slot = -1;
+        for (int s = 0; s < 4; ++s)
+            if (!used[s]) {
+                slot = s;
+                break;
+            }
+        if (slot < 0)
+            slot = next++ % 4;
+        else
+            used[slot] = true;
+        result[c] = slot;
+    }
+    return result;
 }
 
 // The model
@@ -237,6 +422,7 @@ void Backend::openModel(const QString &path) {
     m_slicer.cancel();
     m_gcode.cancel();
     m_modelPath = absolute;
+    m_previousModel.clear();
     m_mesh = {};
     m_meshGeometry.clear();
     m_path = {};
@@ -256,6 +442,8 @@ void Backend::openModel(const QString &path) {
                 return;
             m_mesh = std::move(*mesh);
             m_meshGeometry.setMesh(m_mesh, bedCenter);
+            m_colorSlotsPicked = false;
+            matchColorSlots();
             switch (*error) {
             case MeshError::None: setModelState("ready"); break;
             case MeshError::Unreadable: setModelState("unreadable"); break;
@@ -309,17 +497,79 @@ void Backend::archiveModel() {
             target = QString("%1/%2-%3.%4").arg(m_paths.printed, model.completeBaseName()).arg(n).arg(model.suffix());
         QFile::rename(m_modelPath, target);
     }
+    m_previousModel.clear();
+    clearPlate();
+}
+
+void Backend::clearPlate() {
     m_slicer.cancel();
     m_gcode.cancel();
     ++m_meshGeneration;
     m_modelPath.clear();
     m_mesh = {};
+    matchColorSlots();
     m_meshGeometry.clear();
     m_path = {};
     m_toolpathGeometry.clear();
     m_slicedFile.clear();
     setSlice("idle");
     setModelState("none");
+}
+
+// Escape and Space's way back
+
+QString Backend::backAction() const {
+    if (m_send == "starting")
+        return {};
+    if (m_send == "uploading" || m_model == "loading" || m_slice == "slicing")
+        return "cancel";
+    if (m_send == "failed" || m_send == "sent" || m_slice != "idle" || m_model != "none")
+        return "back";
+    return {};
+}
+
+QString Backend::previousModel() const {
+    return QFileInfo(m_previousModel).completeBaseName();
+}
+
+bool Backend::goBack() {
+    const QString action = backAction();
+    if (action.isEmpty())
+        return false;
+    if (m_send == "uploading") {
+        m_sender.cancel();
+        setSend("idle");
+    } else if (m_model == "loading") {
+        m_previousModel = m_modelPath;
+        clearPlate();
+    } else if (m_slice == "slicing") {
+        cancelSlice();
+    } else if (m_send == "failed" || m_send == "sent") {
+        setSend("idle");
+    } else if (m_slice != "idle") {
+        m_gcode.cancel();
+        m_path = {};
+        m_toolpathGeometry.clear();
+        m_slicedFile.clear();
+        setSlice("idle");
+    } else {
+        // One that couldn't be read isn't worth putting back.
+        m_previousModel = m_model == "ready" ? m_modelPath : QString();
+        clearPlate();
+    }
+    return true;
+}
+
+bool Backend::putBack() {
+    if (m_model != "none" || m_previousModel.isEmpty())
+        return false;
+    if (!QFileInfo::exists(m_previousModel)) {
+        m_previousModel.clear();
+        emit stepChanged();
+        return false;
+    }
+    openModel(m_previousModel);
+    return true;
 }
 
 void Backend::showInbox() {
@@ -366,7 +616,10 @@ void Backend::sliceModel() {
     job.filament = m_filamentName;
     job.infill = m_infill;
     job.supports = m_supports;
+    job.tuned = m_tuned;
     job.plateType = plateTypes().value(m_plateType);
+    if (m_mesh.colors.size() > 1)
+        job.parts = m_mesh.splitByColor();
     m_slicer.slice(job);
 }
 
@@ -464,5 +717,11 @@ void Backend::printSliced() {
     PrintSender::Options options;
     options.plateType = plateTypes().value(m_plateType);
     options.slot = m_slot;
+    if (m_mesh.colors.size() > 1) {
+        // The AMS lite holds four; a model of more colours can't print.
+        if (m_mesh.colors.size() > 4 || m_colorSlots.size() != m_mesh.colors.size())
+            return;
+        options.amsSlots = m_colorSlots;
+    }
     m_sender.send(m_printer, m_slicedFile, options);
 }

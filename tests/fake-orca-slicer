@@ -1,6 +1,8 @@
 #!/bin/bash
 here="$(dirname "$0")"
 printf '%s\n' "$@" > "$here/args"
+# Keeps the parts of a model of several colours, which go with the work.
+for a in "$@"; do case "$a" in */part_*.stl) cp "$a" "$here/" ;; esac; done
 while [ $# -gt 0 ]; do
   case "$1" in
     --outputdir) out="$2"; shift ;;

@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "engine.h"
+#include "mesh.h"
 
 // What to slice and how: the choices the window offers, on top of one of the
 // A1's own presets.
@@ -18,9 +19,17 @@ struct SliceJob {
     QString filament;
     int infill = 15;
     bool supports = false;
+    // Settings tuned by hand, by OrcaSlicer's keys, over the preset's.
+    QJsonObject tuned;
     // OrcaSlicer's name for the plate: "Textured PEI Plate", "High Temp Plate"
     // (smooth PEI), "Cool Plate".
     QString plateType = "Textured PEI Plate";
+    // A model of more than one colour: one mesh per colour, each printed
+    // with its own filament (1, 2, ...), all with the `filament` preset. They
+    // go to OrcaSlicer as STLs assembled into one object, in place of `model`.
+    QVector<Mesh> parts;
+    // Where slice() wrote those STLs, for arguments().
+    QStringList partFiles;
 };
 
 // One slice at a time through OrcaSlicer's command line, writing a
