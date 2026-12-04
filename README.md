@@ -124,6 +124,28 @@ printing from Bambu Studio stop working until you turn it off again.
 3. Press **Space** again, then confirm, to send it to the printer. Once the
    printer has started it, the window shows the printer view.
 
+**Esc** goes the other way. It stops a slice or an upload that's running. With
+nothing running, it goes back one step at a time: from the printer view to the
+plate, then a send's error, then the slice, then the model off the plate (the
+file stays in the inbox, and **Space** puts it back). Once the print command
+has gone out, Esc can't take it back, and it never stops a print.
+
+**Two or more colours.** A 3MF whose parts have colours (the 3MF's base
+materials or colour groups) prints in those colours from the AMS lite. The
+plate shows the model in its colours, and the slicing settings (**E**) list
+each one with the AMS slot it prints from: Oma3dprint picks the slot whose spool
+is the closest colour, and you can change it. It warns when a slot is empty,
+holds a different material or colour, or two colours share a slot. Every colour
+uses the Filament setting's preset. An STL has no colours, so it always prints
+in one.
+
+**Fine tuning.** Under the preset's own settings, the slicing settings (**E**)
+let you change the walls, top and bottom layers, infill pattern, brim, seam and
+ironing. Each shows what the quality preset uses until you change it; your
+changes stay when you switch quality, and **Back to the preset** clears them.
+More walls is what makes a print stronger and heavier: 6 walls makes most
+thin parts solid.
+
 Sliced files are kept in `~/Prints/sliced`. Sent models move to `~/Prints/printed`.
 When it opens with a print under way and nothing new in the inbox, it starts
 on the printer view.
@@ -143,8 +165,8 @@ on the printer view.
 | Key | What it does |
 | --- | --- |
 | **Space** | Slice, then print (it asks first) |
-| **Esc** | Stop a slice that's running |
-| **E** | Slicing settings: quality, filament, infill, supports, plate, spool |
+| **Esc** | Cancel what's running, or go back a step |
+| **E** | Slicing settings: quality, filament, infill, supports, plate, spool, and fine tuning |
 | **P** | Printer settings |
 | **I** | Open the inbox folder |
 | **L** | Play or pause the layer preview |
@@ -158,6 +180,11 @@ on the printer view.
 | --- | --- |
 | **Space** | Pause or resume the turning |
 | **S** | Printer settings |
+| **Esc** | Back to the plate (it never stops a print) |
+
+Like the plate, the printer view fits the window: in a big one the model sits
+in the middle with the temperatures at the top right, and in a small tile the
+readouts stack down the left with the model beside them.
 
 `oma3dprint --demo` opens the printer view on a made-up print, to see it
 without a printer.

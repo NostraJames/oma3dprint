@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QRandomGenerator>
 #include <QSaveFile>
@@ -191,6 +192,7 @@ void Monitor::connectPrinter(const QString &host, const QString &serial, const Q
     }
 
     m_print = {};
+    clearSpools();
     m_modelJob.clear();
     m_localModel.clear();
     m_refetch.stop();
@@ -235,9 +237,92 @@ void Monitor::setModel(const QString &model) {
     emit fillChanged();
 }
 
+QVariantList Monitor::spools() const {
+    QVariantList spools;
+    for (int i = 0; i < spoolCount; ++i) {
+        const QJsonObject &tray = m_trays[i];
+        const QString type = tray.value("tray_type").toString();
+        // RRGGBBAA; a spool the printer knows nothing of may say 00000000.
+        const QString raw = tray.value("tray_color").toString();
+        const QString color = raw.size() >= 6 && raw != "00000000" ? "#" + raw.left(6).toLower() : QString();
+        bool loaded = !type.isEmpty() || !color.isEmpty();
+        // The AMS counts its slots in tray_exist_bits even for spools it
+        // has no details of. The spool on the side has no such count.
+        if (i > 0 && m_trayBits >= 0)
+            loaded = m_trayBits & (1 << (i - 1));
+        spools.append(QVariantMap{{"known", m_trayKnown[i] || (i > 0 && m_trayBits >= 0)},
+                                  {"loaded", loaded},
+                                  {"color", loaded ? color : QString()},
+                                  {"type", loaded ? type : QString()},
+                                  {"name", loaded ? tray.value("tray_sub_brands").toString() : QString()}});
+    }
+    return spools;
+}
+
+bool Monitor::materialMatches(const QString &trayType, const QString &preset) {
+    const QString type = trayType.trimmed();
+    if (type.isEmpty())
+        return true;
+    // "Bambu PETG HF @BBL A1": the words before the printer's name.
+    const QStringList words = preset.section('@', 0, 0).split(' ', Qt::SkipEmptyParts);
+    for (const QString &word : words)
+        if (word.compare(type, Qt::CaseInsensitive) == 0)
+            return true;
+    return false;
+}
+
+void Monitor::mergeTray(int index, const QJsonObject &tray) {
+    if (index < 0 || index >= spoolCount)
+        return;
+    m_trayKnown[index] = true;
+    // A slot with nothing in it comes as its id alone.
+    if (tray.size() <= 1 && tray.contains("id")) {
+        m_trays[index] = {};
+        return;
+    }
+    for (auto it = tray.begin(); it != tray.end(); ++it)
+        m_trays[index].insert(it.key(), it.value());
+}
+
+void Monitor::clearSpools() {
+    for (int i = 0; i < spoolCount; ++i) {
+        m_trays[i] = {};
+        m_trayKnown[i] = false;
+    }
+    m_trayBits = -1;
+    emit spoolsChanged();
+}
+
 void Monitor::applyReport(const QJsonObject &report) {
     for (auto it = report.begin(); it != report.end(); ++it)
         m_print.insert(it.key(), it.value());
+
+    bool spoolsMoved = false;
+    if (report.value("vt_tray").isObject()) {
+        mergeTray(0, report.value("vt_tray").toObject());
+        spoolsMoved = true;
+    }
+    if (report.value("ams").isObject()) {
+        const QJsonObject ams = report.value("ams").toObject();
+        if (ams.contains("tray_exist_bits")) {
+            bool ok = false;
+            const int bits = ams.value("tray_exist_bits").toString().toInt(&ok, 16);
+            m_trayBits = ok ? bits : -1;
+            spoolsMoved = true;
+        }
+        // The A1 has one AMS lite, unit 0; its slots are 1 to 4 here.
+        for (const QJsonValue &unit : ams.value("ams").toArray()) {
+            if (unit.toObject().value("id").toVariant().toInt() != 0)
+                continue;
+            for (const QJsonValue &tray : unit.toObject().value("tray").toArray()) {
+                const QJsonObject slot = tray.toObject();
+                mergeTray(slot.value("id").toVariant().toInt() + 1, slot);
+                spoolsMoved = true;
+            }
+        }
+    }
+    if (spoolsMoved)
+        emit spoolsChanged();
     emit statusChanged();
     emit fillChanged();
     fetchModelIfNeeded();
@@ -286,6 +371,17 @@ void Monitor::startDemo() {
     m_mqtt.disconnectFromHost();
     setConnection("demo");
     m_print = {};
+    clearSpools();
+    // A made-up AMS lite: three spools in, one slot empty.
+    applyReport(QJsonObject{
+        {"vt_tray", QJsonObject{{"id", "254"}, {"tray_type", "PETG"}, {"tray_color", "2E2E2EFF"}}},
+        {"ams", QJsonObject{{"tray_exist_bits", "b"},
+                            {"ams", QJsonArray{QJsonObject{
+                                        {"id", "0"},
+                                        {"tray", QJsonArray{QJsonObject{{"id", "0"}, {"tray_type", "PLA"}, {"tray_sub_brands", "PLA Basic"}, {"tray_color", "F4F4F2FF"}},
+                                                            QJsonObject{{"id", "1"}, {"tray_type", "PLA"}, {"tray_sub_brands", "PLA Matte"}, {"tray_color", "C12E1FFF"}},
+                                                            QJsonObject{{"id", "2"}},
+                                                            QJsonObject{{"id", "3"}, {"tray_type", "PETG"}, {"tray_sub_brands", "PETG HF"}, {"tray_color", "0A4D8CFF"}}}}}}}}}});
     m_localModel.clear();
     m_modelJob.clear();
     m_refetch.stop();

@@ -280,6 +280,76 @@ private slots:
         QCOMPARE(mesh.max, QVector3D(110, 10, 10));
     }
 
+    void readsTheColoursOfA3mf() {
+        // Base materials colour whole objects; a colour group colours single
+        // triangles; a part with no colour takes its parent's.
+        const QByteArray xml = "<?xml version=\"1.0\"?>\n"
+            "<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\""
+            " xmlns:m=\"http://schemas.microsoft.com/3dmanufacturing/material/2015/02\">\n"
+            " <resources>\n"
+            "  <basematerials id=\"9\"><base name=\"Black\" displaycolor=\"#1A1A1CFF\"/><base name=\"Yellow\" displaycolor=\"#F5B800\"/></basematerials>\n"
+            "  <m:colorgroup id=\"8\"><m:color color=\"#C0392B\"/></m:colorgroup>\n"
+            "  <object id=\"1\" type=\"model\" pid=\"9\" pindex=\"1\"><mesh>\n"
+            "   <vertices><vertex x=\"0\" y=\"0\" z=\"0\"/><vertex x=\"1\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"1\" z=\"0\"/></vertices>\n"
+            "   <triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/><triangle v1=\"0\" v2=\"2\" v3=\"1\" pid=\"8\" p1=\"0\"/></triangles>\n"
+            "  </mesh></object>\n"
+            "  <object id=\"2\" type=\"model\"><mesh>\n"
+            "   <vertices><vertex x=\"0\" y=\"0\" z=\"0\"/><vertex x=\"1\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"1\" z=\"0\"/></vertices>\n"
+            "   <triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles>\n"
+            "  </mesh></object>\n"
+            "  <object id=\"3\" type=\"model\" pid=\"9\" pindex=\"0\"><components>\n"
+            "   <component objectid=\"2\"/>\n"
+            "   <component objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 10 0 0\"/>\n"
+            "  </components></object>\n"
+            " </resources>\n"
+            " <build><item objectid=\"3\"/></build>\n"
+            "</model>";
+        const Mesh mesh = parse3mfModel(xml);
+        QCOMPARE(mesh.triangleCount(), 3);
+        QCOMPARE(mesh.colors, (QStringList{"#1a1a1c", "#f5b800", "#c0392b"}));
+        QCOMPARE(mesh.colorOf, (QVector<int>{0, 1, 2}));
+
+        const QVector<Mesh> parts = mesh.splitByColor();
+        QCOMPARE(parts.size(), 3);
+        QCOMPARE(parts[1].triangleCount(), 1);
+        QCOMPARE(parts[1].min, QVector3D(10, 0, 0));
+        // The STL a part goes to the slicer as reads back the same.
+        const Mesh back = parseStl(toBinaryStl(parts[1]));
+        QCOMPARE(back.corners, parts[1].corners);
+
+        // A model all of one colour is just a model.
+        QByteArray plain = xml;
+        plain.replace("pindex=\"1\"", "pindex=\"0\"").replace(" pid=\"8\" p1=\"0\"", "");
+        const Mesh one = parse3mfModel(plain);
+        QCOMPARE(one.triangleCount(), 3);
+        QVERIFY(one.colors.isEmpty());
+        QCOMPARE(one.splitByColor().size(), 1);
+    }
+
+    void matchesColoursToTheAmsSpools() {
+        auto spool = [](const QString &color) {
+            return QVariantMap{{"known", true}, {"loaded", !color.isEmpty()}, {"color", color}};
+        };
+        // The side spool, then slots 1 to 4: white, red, empty, yellow.
+        const QVariantList spools{spool("#202020"), spool("#f4f4f2"), spool("#c12e1f"), spool(""), spool("#f2c200")};
+        // With no black loaded, black takes the closest there is; the window
+        // says the colours don't match.
+        QCOMPARE(Backend::matchSlots({"#1a1a1c", "#f5b800"}, spools), (QList<int>{1, 3}));
+        QVERIFY(!Backend::colorsClose("#1a1a1c", "#c12e1f"));
+        QVERIFY(Backend::colorsClose("#f5b800", "#f2c200"));
+        QVERIFY(Backend::colorsClose("#1a1a1c", "#000000"));
+        QVERIFY(!Backend::colorsClose("#1a1a1c", ""));
+        QCOMPARE(Backend::matchSlots({"#f5b800", "#ffffff"}, spools), (QList<int>{3, 0}));
+        // Each slot once: the closer red gets the red spool.
+        QCOMPARE(Backend::matchSlots({"#ff0000", "#ee1111"}, spools), (QList<int>{3, 1}));
+        // More colours than spools: the empty slot, then round again.
+        QCOMPARE(Backend::matchSlots({"#ffffff", "#c12e1f", "#f2c200", "#000000", "#010101"}, spools),
+                 (QList<int>{0, 1, 3, 2, 0}));
+        // Knowing nothing of the AMS, colours take the slots in order.
+        QCOMPARE(Backend::matchSlots({"#000000", "#ffffff", "#ff0000"}, {}), (QList<int>{0, 1, 2}));
+        QCOMPARE(Backend::matchSlots({}, spools), QList<int>{});
+    }
+
     void tellsModelsFromSlicedJobs() {
         QVERIFY(isModelFile("/a/Bracket.STL"));
         QVERIFY(isModelFile("bracket.3mf"));
@@ -328,7 +398,9 @@ private slots:
         job.infill = 140;
         job.supports = true;
         job.plateType = "Cool Plate";
-        const QJsonObject base{{"name", job.quality}, {"layer_height", "0.16"}, {"sparse_infill_density", "15%"}};
+        job.tuned = {{"wall_loops", "6"}, {"sparse_infill_pattern", "gyroid"}};
+        const QJsonObject base{{"name", job.quality}, {"layer_height", "0.16"}, {"sparse_infill_density", "15%"},
+                               {"wall_loops", "2"}, {"top_shell_layers", "6"}};
         const QJsonObject preset = Slicer::processPreset(base, job);
         QVERIFY(!preset.contains("inherits"));
         QCOMPARE(preset.value("name").toString(), QString("Plate"));
@@ -337,6 +409,10 @@ private slots:
         QCOMPARE(preset.value("sparse_infill_density").toString(), QString("100%"));
         QCOMPARE(preset.value("enable_support").toString(), QString("1"));
         QCOMPARE(preset.value("curr_bed_type").toString(), QString("Cool Plate"));
+        // Tuned by hand over the preset; the rest stays the preset's.
+        QCOMPARE(preset.value("wall_loops").toString(), QString("6"));
+        QCOMPARE(preset.value("sparse_infill_pattern").toString(), QString("gyroid"));
+        QCOMPARE(preset.value("top_shell_layers").toString(), QString("6"));
 
         QCOMPARE(Slicer::failureReason(R"({"return_code": -50, "error_string": "Nothing to be sliced"})", ""),
                  QString("Nothing to be sliced"));
@@ -363,6 +439,12 @@ private slots:
         options.slot = -1;
         QCOMPARE(PrintSender::printRequest("a.gcode.3mf", "", options).value("print").toObject().value("use_ams").toBool(),
                  false);
+
+        // Several colours: one slot per filament, in order.
+        options.amsSlots = {2, 0};
+        const QJsonObject multi = PrintSender::printRequest("a.gcode.3mf", "", options).value("print").toObject();
+        QCOMPARE(multi.value("use_ams").toBool(), true);
+        QCOMPARE(multi.value("ams_mapping").toArray(), (QJsonArray{2, 0}));
 
         QCOMPARE(PrintSender::uploadPercent("\r###      12.5%\r#######   48.0%"), 48);
         QCOMPARE(PrintSender::uploadPercent("nothing"), -1);
@@ -563,6 +645,120 @@ private slots:
         QCOMPARE(backend.slice(), QString("ready"));
     }
 
+    void slicesAModelOfSeveralColours() {
+        QTemporaryDir dir;
+        Backend backend(tempPaths(dir.path()));
+        backend.setEngine(fakeEngine(dir.filePath("orca")));
+        QDir().mkpath(dir.filePath("pack/3D"));
+        QVERIFY(write(dir.filePath("pack/3D/3dmodel.model"),
+            "<?xml version=\"1.0\"?>\n<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">"
+            "<resources><basematerials id=\"1\"><base name=\"Black\" displaycolor=\"#111111\"/><base name=\"Yellow\" displaycolor=\"#F5B800\"/></basematerials>"
+            "<object id=\"2\" type=\"model\" pid=\"1\" pindex=\"0\"><mesh><vertices><vertex x=\"0\" y=\"0\" z=\"0\"/><vertex x=\"20\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"20\" z=\"0\"/><vertex x=\"0\" y=\"0\" z=\"5\"/></vertices>"
+            "<triangles><triangle v1=\"0\" v2=\"2\" v3=\"1\"/><triangle v1=\"0\" v2=\"1\" v3=\"3\"/><triangle v1=\"1\" v2=\"2\" v3=\"3\"/>"
+            "<triangle v1=\"2\" v2=\"0\" v3=\"3\" p1=\"1\"/></triangles></mesh></object></resources>"
+            "<build><item objectid=\"2\"/></build></model>"));
+        QCOMPARE(QProcess::execute("bsdtar", {"--format", "zip", "-cf", dir.filePath("badge.3mf"), "-C", dir.filePath("pack"), "3D"}), 0);
+
+        auto spool = [](const QString &color) {
+            return QVariantMap{{"known", true}, {"loaded", !color.isEmpty()}, {"color", color}};
+        };
+        backend.setSpools({spool(""), spool("#f2c200"), spool(""), spool("#101010"), spool("")});
+        backend.openModel(dir.filePath("badge.3mf"));
+        QTRY_COMPARE(backend.model(), QString("ready"));
+        QCOMPARE(backend.modelColors(), (QStringList{"#111111", "#f5b800"}));
+        // Black from slot 3, yellow from slot 1.
+        QCOMPARE(backend.colorSlots(), (QVariantList{2, 0}));
+        // The printer saying something new doesn't undo a pick by hand.
+        backend.setColorSlot(1, 3);
+        backend.setSpools({spool(""), spool("#f2c200"), spool("#101010"), spool(""), spool("")});
+        QCOMPARE(backend.colorSlots(), (QVariantList{2, 3}));
+
+        backend.sliceModel();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slice(), QString("ready"), 10000);
+        QFile args(dir.filePath("orca/bin/args"));
+        QVERIFY(args.open(QIODevice::ReadOnly));
+        const QStringList arguments = QString::fromUtf8(args.readAll()).split('\n');
+        const QString pla = dir.filePath("orca/resources/profiles/BBL/filament/Bambu PLA Basic @BBL A1.json");
+        QCOMPARE(arguments.value(arguments.indexOf("--load-filaments") + 1), pla + ";" + pla);
+        QCOMPARE(arguments.value(arguments.indexOf("--load-filament-ids") + 1), QString("1,2"));
+        QVERIFY(arguments.contains("--assemble"));
+        QVERIFY(!arguments.contains(dir.filePath("badge.3mf")));
+        // One STL per colour, where the parts were.
+        QFile black(dir.filePath("orca/bin/part_1.stl")), yellow(dir.filePath("orca/bin/part_2.stl"));
+        QVERIFY(black.open(QIODevice::ReadOnly) && yellow.open(QIODevice::ReadOnly));
+        QCOMPARE(parseStl(black.readAll()).triangleCount(), 3);
+        QCOMPARE(parseStl(yellow.readAll()).triangleCount(), 1);
+
+        // A model of one colour goes as it is, with one filament.
+        QVERIFY(write(dir.filePath("box.stl"), boxStl(20, 20, 0.4f)));
+        backend.openModel(dir.filePath("box.stl"));
+        QTRY_COMPARE(backend.model(), QString("ready"));
+        QVERIFY(backend.modelColors().isEmpty());
+        QVERIFY(backend.colorSlots().isEmpty());
+        backend.sliceModel();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slice(), QString("ready"), 10000);
+        args.close();
+        QVERIFY(args.open(QIODevice::ReadOnly));
+        const QStringList plain = QString::fromUtf8(args.readAll()).split('\n');
+        QVERIFY(!plain.contains("--assemble"));
+        QCOMPARE(plain.value(plain.indexOf("--load-filaments") + 1), pla);
+    }
+
+    void escapeCancelsThenStepsBack() {
+        QTemporaryDir dir;
+        Backend backend(tempPaths(dir.path()));
+        backend.setEngine(fakeEngine(dir.filePath("orca")));
+        QCOMPARE(backend.backAction(), QString());
+        QVERIFY(!backend.goBack());
+
+        QVERIFY(write(dir.filePath("box.stl"), boxStl(20, 20, 0.4f)));
+        backend.openModel(dir.filePath("box.stl"));
+        QCOMPARE(backend.backAction(), QString("cancel"));
+        QTRY_COMPARE(backend.model(), QString("ready"));
+        QCOMPARE(backend.backAction(), QString("back"));
+
+        // A slice that's running stops; then the back steps begin.
+        backend.sliceModel();
+        QCOMPARE(backend.backAction(), QString("cancel"));
+        QVERIFY(backend.goBack());
+        QCOMPARE(backend.slice(), QString("idle"));
+        QCOMPARE(backend.model(), QString("ready"));
+        backend.sliceModel();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.slice(), QString("ready"), 10000);
+
+        // An upload that's under way stops, and the slice stays.
+        backend.setPrinter("192.0.2.1", "01S00A", "1234");
+        backend.printSliced();
+        QCOMPARE(backend.send(), QString("uploading"));
+        QCOMPARE(backend.backAction(), QString("cancel"));
+        QVERIFY(backend.goBack());
+        QCOMPARE(backend.send(), QString("idle"));
+        QCOMPARE(backend.slice(), QString("ready"));
+
+        // A failed send goes back to the slice, the slice to the model, the
+        // model off the plate, and Space's putBack puts it back.
+        backend.setPrinter("127.0.0.1", "01S00A", "1234");
+        backend.printSliced();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.send(), QString("failed"), 15000);
+        QVERIFY(backend.goBack());
+        QCOMPARE(backend.send(), QString("idle"));
+        QCOMPARE(backend.slice(), QString("ready"));
+        QVERIFY(backend.goBack());
+        QCOMPARE(backend.slice(), QString("idle"));
+        QCOMPARE(backend.layers(), 0);
+        QCOMPARE(backend.model(), QString("ready"));
+        QVERIFY(backend.goBack());
+        QCOMPARE(backend.model(), QString("none"));
+        QCOMPARE(backend.previousModel(), QString("box"));
+        QVERIFY(QFileInfo::exists(dir.filePath("box.stl")));
+        QCOMPARE(backend.backAction(), QString());
+        QVERIFY(!backend.goBack());
+        QVERIFY(backend.putBack());
+        QTRY_COMPARE(backend.model(), QString("ready"));
+        QCOMPARE(backend.modelName(), QString("box"));
+        QCOMPARE(backend.previousModel(), QString());
+    }
+
     void saysWhyASliceFailed() {
         QTemporaryDir dir;
         Backend backend(tempPaths(dir.path()));
@@ -594,6 +790,17 @@ private slots:
             backend.setPlateType(2);
             backend.setSlot(3);
             backend.setPrinter(" 10.0.0.20 ", "abc", "9999");
+            // Tuning: in range it sticks, out of range or unknown it doesn't,
+            // and the preset's own value is no change at all.
+            backend.setTuned("wall_loops", "6");
+            backend.setTuned("brim_type", "no_brim");
+            backend.setTuned("top_shell_layers", "99");
+            backend.setTuned("seam_position", "sideways");
+            backend.setTuned("layer_height", "0.4");
+            QCOMPARE(backend.tunedKeys(), (QStringList{"brim_type", "wall_loops"}));
+            const QString presetSeam = backend.tuned().value("seam_position").toString();
+            backend.setTuned("seam_position", presetSeam);
+            QCOMPARE(backend.tunedKeys(), (QStringList{"brim_type", "wall_loops"}));
         }
         Backend again(tempPaths(dir.path()));
         again.setEngine(fakeEngine(dir.filePath("orca")));
@@ -601,6 +808,14 @@ private slots:
         QCOMPARE(again.infill(), 40);
         QCOMPARE(again.plateType(), 2);
         QCOMPARE(again.slot(), 3);
+        QCOMPARE(again.tuned().value("wall_loops").toString(), QString("6"));
+        QCOMPARE(again.tuned().value("brim_type").toString(), QString("no_brim"));
+        // Setting the preset's own back clears it; reset clears the rest.
+        again.setTuned("wall_loops", "2");
+        QCOMPARE(again.tunedKeys(), QStringList{"brim_type"});
+        QCOMPARE(again.tuned().value("wall_loops").toString(), QString("2"));
+        again.resetTuned();
+        QVERIFY(again.tunedKeys().isEmpty());
         QCOMPARE(again.host(), QString("10.0.0.20"));
         QCOMPARE(again.serial(), QString("ABC"));
         // The access code is a password: nobody but its owner reads the file.
@@ -892,6 +1107,22 @@ private slots:
         QTRY_VERIFY(!confirm->property("visible").toBool());
         QCOMPARE(backend.send(), QString("idle"));
 
+        // With nothing open, Escape goes back a step at a time, and Space
+        // puts the model back on the plate.
+        auto *back = item(view, "cancelButton");
+        QCOMPARE(back->property("text").toString(), QString("Back"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(activity->property("text").toString(), QString("Ready to slice"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(activity->property("text").toString(), QString("Empty plate"));
+        QVERIFY(news->property("text").toString().contains("put box back"));
+        QVERIFY(!back->property("visible").toBool());
+        QCOMPARE(item(view, "mainButton")->property("text").toString(), QString("Put back"));
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(activity->property("text").toString(), QString("Ready to slice"));
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE_WITH_TIMEOUT(activity->property("text").toString(), QString("Sliced"), 10000);
+
         // The caption reads on the accent: black on the fallback yellow.
         auto *button = item(view, "mainButton");
         QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
@@ -913,9 +1144,14 @@ private slots:
         QTRY_VERIFY(printerSettings->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!printerSettings->property("visible").toBool());
-        QTest::keyClick(window, Qt::Key_Tab);
+        // That Escape only closed the settings; the next goes back to the
+        // plate, which keeps its slice.
+        QTest::qWait(100);
+        QVERIFY(printerView->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(view->isVisible());
         QVERIFY(!printerView->isVisible());
+        QCOMPARE(backend.slice(), QString("ready"));
 
         // In a narrow window the model moves out from under the text: beside
         // it in a wide tile, below it in a tall one.

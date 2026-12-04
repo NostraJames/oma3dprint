@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QThreadPool>
 #include <QTimer>
+#include <QVariantList>
 #include <QVector3D>
 
 #include "engine.h"
@@ -46,6 +47,17 @@ class Backend : public QObject {
     Q_PROPERTY(int plateType READ plateType WRITE setPlateType NOTIFY settingsChanged)
     // -1 the spool on the side, 0 to 3 an AMS lite slot.
     Q_PROPERTY(int slot READ slot WRITE setSlot NOTIFY settingsChanged)
+    // The settings worth tuning by hand, on top of the quality preset, by
+    // OrcaSlicer's own keys and values (see tunableKeys()): `tuned` holds what
+    // the next slice uses for each, the preset's own unless changed, and
+    // `tunedKeys` the ones changed.
+    Q_PROPERTY(QVariantMap tuned READ tuned NOTIFY settingsChanged)
+    Q_PROPERTY(QStringList tunedKeys READ tunedKeys NOTIFY settingsChanged)
+    // A model of more than one colour: its colours ("#rrggbb"), and the AMS
+    // lite slot (0 to 3) each prints from. Empty for a model of one colour,
+    // which prints from `slot`.
+    Q_PROPERTY(QStringList modelColors READ modelColors NOTIFY modelChanged)
+    Q_PROPERTY(QVariantList colorSlots READ colorSlots NOTIFY colorSlotsChanged)
 
     // The slice: "idle" (nothing sliced for what's on the plate now),
     // "slicing", "ready", or "failed".
@@ -72,6 +84,12 @@ class Backend : public QObject {
     Q_PROPERTY(QString sendError READ sendError NOTIFY sendChanged)
     Q_PROPERTY(QString sendDetail READ sendDetail NOTIFY sendChanged)
     Q_PROPERTY(int uploadPercent READ uploadPercent NOTIFY sendChanged)
+
+    // What Escape does now: "cancel" (stop what's running), "back" (undo the
+    // last step), or "" (nothing to do). See goBack().
+    Q_PROPERTY(QString backAction READ backAction NOTIFY stepChanged)
+    // The model Escape took off the plate, which Space puts back, or "".
+    Q_PROPERTY(QString previousModel READ previousModel NOTIFY stepChanged)
 
     Q_PROPERTY(QQuick3DGeometry *mesh READ mesh CONSTANT)
     Q_PROPERTY(QQuick3DGeometry *toolpath READ toolpath CONSTANT)
@@ -113,12 +131,41 @@ public:
     bool supports() const { return m_supports; }
     int plateType() const { return m_plateType; }
     int slot() const { return m_slot; }
+    QStringList modelColors() const { return m_mesh.colors; }
+    QVariantList colorSlots() const;
     void setQuality(int index);
     void setFilament(int index);
     void setInfill(int percent);
     void setSupports(bool on);
     void setPlateType(int index);
     void setSlot(int slot);
+    QVariantMap tuned() const;
+    QStringList tunedKeys() const { return m_tuned.keys(); }
+    // Sets one; a value the preset has anyway, or one out of range, puts the
+    // preset's back.
+    Q_INVOKABLE void setTuned(const QString &key, const QString &value);
+    // Back to the preset's own for all of them.
+    Q_INVOKABLE void resetTuned();
+    // wall_loops, top_shell_layers, bottom_shell_layers (numbers), and
+    // sparse_infill_pattern, brim_type, ironing_type, seam_position (one of
+    // tunableValues()).
+    static QStringList tunableKeys();
+    static QStringList tunableValues(const QString &key);
+    // Whether `value` is one `key` takes.
+    static bool tunableValue(const QString &key, const QString &value);
+    // Picks the slot one of the model's colours prints from.
+    Q_INVOKABLE void setColorSlot(int color, int slot);
+    // What the printer says is in its spool holders, as Monitor::spools()
+    // gives it: until a slot is picked by hand, each colour follows the
+    // spool closest to it.
+    void setSpools(const QVariantList &spools);
+    // For each colour, the AMS lite slot whose spool is closest to it, each
+    // slot used once while there are enough; slots the printer hasn't
+    // described fill in after, in order.
+    static QList<int> matchSlots(const QStringList &colors, const QVariantList &spools);
+    // Whether two colours ("#rrggbb") look alike enough to print one with
+    // the other's spool.
+    Q_INVOKABLE static bool colorsClose(const QString &a, const QString &b);
 
     QString slice() const { return m_slice; }
     QString sliceError() const { return m_sliceError; }
@@ -140,6 +187,8 @@ public:
     QString sendError() const { return m_sendError; }
     QString sendDetail() const { return m_sendDetail; }
     int uploadPercent() const { return m_uploadPercent; }
+    QString backAction() const;
+    QString previousModel() const;
 
     QQuick3DGeometry *mesh() { return &m_meshGeometry; }
     QQuick3DGeometry *toolpath() { return &m_toolpathGeometry; }
@@ -151,6 +200,13 @@ public:
     // Slices what's on the plate with the chosen settings.
     Q_INVOKABLE void sliceModel();
     Q_INVOKABLE void cancelSlice();
+    // Escape: stops a load, slice or upload that's running; with nothing
+    // running, steps back once: a send's outcome, then the slice, then the
+    // model off the plate (the file stays where it is). A print command that
+    // has gone out can't be taken back. False when there was nothing to do.
+    Q_INVOKABLE bool goBack();
+    // Puts the model goBack() took off the plate back on it.
+    Q_INVOKABLE bool putBack();
     // Sends the sliced plate to the printer and starts it.
     Q_INVOKABLE void printSliced();
     Q_INVOKABLE void setPrinter(const QString &host, const QString &serial, const QString &accessCode);
@@ -180,6 +236,8 @@ signals:
     void previewChanged();
     void printerChanged();
     void sendChanged();
+    void stepChanged();
+    void colorSlotsChanged();
 
 private:
     void loadSettings();
@@ -190,10 +248,14 @@ private:
     void setSend(const QString &state, const QString &error = {}, const QString &detail = {});
     void readSliceInfo(const QString &file);
     void checkInbox();
+    // Takes everything off the plate, leaving the files alone.
+    void clearPlate();
+    void matchColorSlots();
 
     Paths m_paths;
     QString m_model = "none";
     QString m_modelPath;
+    QString m_previousModel;
     QDateTime m_inboxSeen;
     Mesh m_mesh;
     int m_meshGeneration = 0;
@@ -205,6 +267,16 @@ private:
     bool m_supports = false;
     int m_plateType = 0;
     int m_slot = -1;
+    QJsonObject m_tuned;
+    // The quality preset, read once per quality.
+    QJsonObject qualityPreset() const;
+    // What the quality preset has for a tunable setting.
+    QString presetValue(const QString &key) const;
+    mutable QString m_presetName;
+    mutable QJsonObject m_preset;
+    QList<int> m_colorSlots;
+    bool m_colorSlotsPicked = false;
+    QVariantList m_spools;
 
     Slicer m_slicer;
     QString m_slice = "idle";

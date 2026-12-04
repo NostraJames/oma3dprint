@@ -25,6 +25,8 @@ QJsonObject Slicer::processPreset(const QJsonObject &base, const SliceJob &job) 
     };
     for (auto it = choices.begin(); it != choices.end(); ++it)
         preset.insert(it.key(), it.value());
+    for (auto it = job.tuned.begin(); it != job.tuned.end(); ++it)
+        preset.insert(it.key(), it.value().toString());
     preset.remove("inherits");
     return preset;
 }
@@ -32,19 +34,36 @@ QJsonObject Slicer::processPreset(const QJsonObject &base, const SliceJob &job) 
 QStringList Slicer::arguments(const Engine &engine, const SliceJob &job, const QString &processFile,
                               const QString &dataDir) {
     const QString outputDir = QFileInfo(processFile).absolutePath();
-    return {
+    const QString filament = engine.vendorDir() + "/filament/" + job.filament + ".json";
+    QStringList filaments{filament}, ids;
+    if (!job.partFiles.isEmpty()) {
+        filaments.clear();
+        for (int i = 0; i < job.partFiles.size(); ++i) {
+            filaments << filament;
+            ids << QString::number(i + 1);
+        }
+    }
+    QStringList arguments{
         "--datadir", dataDir,
         "--load-settings", engine.machineFile() + ";" + processFile,
-        "--load-filaments", engine.vendorDir() + "/filament/" + job.filament + ".json",
-        // Places the model in the middle of the plate, as it was exported;
-        // it isn't turned, so it prints standing the way it was modelled.
-        "--arrange", "1",
-        "--orient", "0",
-        "--slice", "0",
-        "--outputdir", outputDir,
-        "--export-3mf", "plate.gcode.3mf",
-        job.model,
+        "--load-filaments", filaments.join(';'),
     };
+    // Each colour's part gets its own filament, and the parts are put
+    // together as one object, where they were relative to each other.
+    if (!ids.isEmpty())
+        arguments << "--load-filament-ids" << ids.join(',') << "--assemble";
+    arguments << // Places the model in the middle of the plate, as it was exported;
+                 // it isn't turned, so it prints standing the way it was modelled.
+                 "--arrange" << "1"
+              << "--orient" << "0"
+              << "--slice" << "0"
+              << "--outputdir" << outputDir
+              << "--export-3mf" << "plate.gcode.3mf";
+    if (job.partFiles.isEmpty())
+        arguments << job.model;
+    else
+        arguments << job.partFiles;
+    return arguments;
 }
 
 QString Slicer::failureReason(const QByteArray &resultJson, const QByteArray &output) {
@@ -98,6 +117,18 @@ void Slicer::slice(const SliceJob &job) {
     preset.close();
     QDir().mkpath(m_work->filePath("data"));
 
+    SliceJob run = job;
+    run.partFiles.clear();
+    if (job.parts.size() > 1) {
+        for (int i = 0; i < job.parts.size(); ++i) {
+            const QString file = m_work->filePath(QString("part_%1.stl").arg(i + 1));
+            QFile part(file);
+            if (!part.open(QIODevice::WriteOnly) || part.write(toBinaryStl(job.parts[i])) < 0)
+                return emit failed("cantWrite", outputDir);
+            run.partFiles << file;
+        }
+    }
+
     m_process = new QProcess(this);
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     m_process->setWorkingDirectory(m_work->path());
@@ -137,5 +168,5 @@ void Slicer::slice(const SliceJob &job) {
         else
             emit failed(kind, detail);
     });
-    m_process->start(m_engine.program, arguments(m_engine, job, processFile, m_work->filePath("data")));
+    m_process->start(m_engine.program, arguments(m_engine, run, processFile, m_work->filePath("data")));
 }

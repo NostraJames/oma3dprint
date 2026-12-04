@@ -27,6 +27,9 @@ public:
         QString plateType = "Textured PEI Plate";
         // -1 for the spool on the side, 0 to 3 for an AMS lite slot.
         int slot = -1;
+        // For a print of more than one colour: the AMS lite slot (0 to 3)
+        // for each filament, in order. Takes the place of `slot`.
+        QList<int> amsSlots;
         bool levelBed = true;
         bool timelapse = false;
     };

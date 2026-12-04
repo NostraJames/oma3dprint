@@ -15,6 +15,10 @@ void linkPrinters(Backend &plate, Monitor &monitor) {
     else if (!monitor.host().isEmpty() && !same())
         plate.setPrinter(monitor.host(), monitor.serial(), monitor.accessCode());
 
+    // The plate matches a model's colours to what's in the AMS.
+    plate.setSpools(monitor.spools());
+    QObject::connect(&monitor, &Monitor::spoolsChanged, &plate, [&plate, &monitor] { plate.setSpools(monitor.spools()); });
+
     QObject::connect(&plate, &Backend::printerChanged, &monitor, [&plate, &monitor, same] {
         if (!same())
             monitor.connectPrinter(plate.host(), plate.serial(), plate.accessCode());

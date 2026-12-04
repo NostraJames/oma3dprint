@@ -95,7 +95,13 @@ QString PrintSender::bedType(const QString &plateType) {
 }
 
 QJsonObject PrintSender::printRequest(const QString &cardName, const QByteArray &md5, const Options &options) {
-    const bool ams = options.slot >= 0;
+    const bool ams = options.slot >= 0 || !options.amsSlots.isEmpty();
+    QJsonArray mapping;
+    if (!options.amsSlots.isEmpty())
+        for (int slot : options.amsSlots)
+            mapping << slot;
+    else if (ams)
+        mapping << options.slot;
     QString subtask = cardName;
     subtask.chop(QStringLiteral(".gcode.3mf").size());
     return QJsonObject{{"print", QJsonObject{
@@ -117,7 +123,7 @@ QJsonObject PrintSender::printRequest(const QString &cardName, const QByteArray 
         {"layer_inspect", false},
         {"timelapse", options.timelapse},
         {"use_ams", ams},
-        {"ams_mapping", ams ? QJsonArray{options.slot} : QJsonArray{}},
+        {"ams_mapping", mapping},
     }}};
 }
 

@@ -274,6 +274,51 @@ private slots:
         QCOMPARE(backend.stage(), -1);
     }
 
+    void readsTheSpoolsColors() {
+        QTemporaryDir dir;
+        Monitor monitor(dir.filePath("printer.json"));
+        QVERIFY(monitor.spools().at(1).toMap().value("known").toBool() == false);
+        QSignalSpy changed(&monitor, &Monitor::spoolsChanged);
+        monitor.applyReport(QJsonDocument::fromJson(R"({"vt_tray": {"id": "254", "tray_type": "PETG", "tray_color": "2E2E2EFF"},
+            "ams": {"tray_exist_bits": "5", "ams": [{"id": "0", "tray": [
+                {"id": "0", "tray_type": "PLA", "tray_sub_brands": "PLA Basic", "tray_color": "C12E1FFF"},
+                {"id": "1"},
+                {"id": "2", "tray_type": "", "tray_color": "00000000"},
+                {"id": "3"}]}]}})").object());
+        QCOMPARE(changed.count(), 1);
+        auto spool = [&](int i) { return monitor.spools().at(i).toMap(); };
+        QCOMPARE(spool(0).value("type").toString(), QString("PETG"));
+        QCOMPARE(spool(0).value("color").toString(), QString("#2e2e2e"));
+        QCOMPARE(spool(1).value("name").toString(), QString("PLA Basic"));
+        QCOMPARE(spool(1).value("color").toString(), QString("#c12e1f"));
+        QVERIFY(!spool(2).value("loaded").toBool());
+        // In the AMS, but with no tag and nothing set for it.
+        QVERIFY(spool(3).value("loaded").toBool());
+        QCOMPARE(spool(3).value("color").toString(), QString());
+        QVERIFY(!spool(4).value("loaded").toBool());
+
+        // Only what changed: slot 1's spool goes, another arrives in slot 2.
+        monitor.applyReport(QJsonDocument::fromJson(R"({"ams": {"tray_exist_bits": "6", "ams": [{"id": "0", "tray": [
+            {"id": "0"}, {"id": "1", "tray_type": "PETG", "tray_color": "0A4D8CFF"}]}]}})").object());
+        QVERIFY(!spool(1).value("loaded").toBool());
+        QCOMPARE(spool(2).value("type").toString(), QString("PETG"));
+        QCOMPARE(spool(0).value("type").toString(), QString("PETG"));
+        // A report without spools leaves them be.
+        monitor.applyReport(QJsonDocument::fromJson(R"({"nozzle_temper": 30})").object());
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(spool(2).value("color").toString(), QString("#0a4d8c"));
+    }
+
+    void matchesTheSpoolToTheFilament() {
+        QVERIFY(Monitor::materialMatches("PLA", "Bambu PLA Basic @BBL A1"));
+        QVERIFY(Monitor::materialMatches("petg", "Bambu PETG HF @BBL A1"));
+        QVERIFY(Monitor::materialMatches("PLA-CF", "Bambu PLA-CF @BBL A1"));
+        QVERIFY(Monitor::materialMatches("", "Bambu PLA Basic @BBL A1"));
+        QVERIFY(!Monitor::materialMatches("PETG", "Bambu PLA Basic @BBL A1"));
+        QVERIFY(!Monitor::materialMatches("PLA", "Bambu PLA-CF @BBL A1"));
+        QVERIFY(!Monitor::materialMatches("TPU", "Generic PLA @BBL A1"));
+    }
+
     void demoFillsTheModelByLayer() {
         QTemporaryDir dir;
         Monitor backend(dir.filePath("printer.json"));
@@ -625,6 +670,39 @@ private slots:
                     QVERIFY2(!rect(name).intersects(rect(other)),
                              qPrintable(where + ": " + name + " overlaps " + other));
         }
+
+        // In a narrow window the model moves out from under the readouts, as
+        // on the plate: beside them in a wide tile, below them in a tall one.
+        auto *view3d = item(view, "view");
+        auto *nozzle = item(view, "nozzle");
+        auto *jobLabel = item(view, "job");
+        window->resize(740, 460);
+        QTRY_VERIFY(view3d->x() > 0);
+        QCOMPARE(view3d->y(), 0.0);
+        QVERIFY(view3d->x() >= nozzle->mapToScene({nozzle->width(), 0}).x());
+        QVERIFY(view3d->x() >= jobLabel->mapToScene({jobLabel->width(), 0}).x());
+        QVERIFY(view3d->height() > 200);
+        window->resize(560, 760);
+        QTRY_COMPARE(view3d->x(), 0.0);
+        QVERIFY(view3d->y() >= nozzle->mapToScene({0, nozzle->height()}).y());
+        // The window you opened at 582 x 429: Bed goes under Nozzle, and the
+        // model sits beside them.
+        window->resize(582, 429);
+        QTRY_VERIFY(view3d->x() > 0);
+        auto *bed = item(view, "bed");
+        QVERIFY(bed->mapToScene({0, 0}).y() > nozzle->mapToScene({0, nozzle->height()}).y() - 1);
+        QCOMPARE(bed->mapToScene({0, 0}).x(), nozzle->mapToScene({0, 0}).x());
+        // A big window fills with the model, dead centre, as the plate does.
+        window->resize(1100, 760);
+        QTRY_COMPARE(view3d->width(), 1100.0);
+        QCOMPARE(view3d->height(), 760.0);
+        QCOMPARE(view3d->y(), 0.0);
+
+        // A pinch or the wheel zooms, within the same limits as the plate.
+        for (int i = 0; i < 40; ++i)
+            QTest::keyClick(window, '+');
+        QCOMPARE(view->property("zoom").toReal(), 8.0);
+        QTest::keyClick(window, '0');
 
         auto *help = view->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

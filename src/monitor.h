@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QTimer>
+#include <QVariantList>
 
 #include "linegeometry.h"
 #include "modelfetcher.h"
@@ -53,6 +54,12 @@ class Monitor : public QObject {
     Q_PROPERTY(double layerHeight READ layerHeight NOTIFY modelChanged)
     Q_PROPERTY(double fillHeight READ fillHeight NOTIFY fillChanged)
 
+    // What the printer says is on each spool holder: index 0 the spool on the
+    // side, 1 to 4 the AMS lite's slots. Each is a map of known (the printer
+    // has said), loaded, color ("#rrggbb", or "" when it doesn't know), type
+    // ("PLA", "PETG", ...) and name ("PLA Basic", when it read the spool's tag).
+    Q_PROPERTY(QVariantList spools READ spools NOTIFY spoolsChanged)
+
 public:
     explicit Monitor(const QString &configPath = {}, QObject *parent = nullptr);
 
@@ -85,6 +92,11 @@ public:
     double modelSpan() const;
     double layerHeight() const;
     double fillHeight() const;
+    QVariantList spools() const;
+
+    // Whether a filament preset ("Bambu PLA Basic @BBL A1") is for the
+    // material a spool reports ("PLA"). An unknown material matches anything.
+    Q_INVOKABLE static bool materialMatches(const QString &trayType, const QString &preset);
 
     // Connects to the printer saved in the config, if there is one.
     void start();
@@ -105,6 +117,7 @@ signals:
     void statusChanged();
     void modelChanged();
     void fillChanged();
+    void spoolsChanged();
 
 private:
     double number(const char *key) const;
@@ -114,12 +127,20 @@ private:
     void reconnectLater();
     void fetchModelIfNeeded();
     void demoTick();
+    void mergeTray(int index, const QJsonObject &tray);
+    void clearSpools();
 
     QString m_configPath;
     QString m_host, m_serial, m_accessCode;
     QString m_connection = "setup";
     QString m_connectionError;
     QJsonObject m_print;
+    // The spools as last reported, merged like the rest; m_trayBits is the
+    // AMS's tray_exist_bits, -1 until it says.
+    static constexpr int spoolCount = 5;
+    QJsonObject m_trays[spoolCount];
+    bool m_trayKnown[spoolCount] = {};
+    int m_trayBits = -1;
 
     MqttClient m_mqtt;
     QTimer m_retry;

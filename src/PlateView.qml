@@ -61,7 +61,7 @@ Item {
     readonly property bool sliced: backend.slice === "ready"
     readonly property bool sending: backend.send === "uploading" || backend.send === "starting"
     readonly property bool canSlice: backend.model === "ready" && backend.engineReady && backend.slice !== "slicing"
-    readonly property bool canPrint: sliced && backend.printerReady && !sending
+    readonly property bool canPrint: sliced && backend.printerReady && !sending && backend.modelColors.length <= 4
 
     // Bare keys stay out of the way while a dialog has the keyboard.
     readonly property bool keysFree: win.visible && !printerDialog.opened && !settingsDialog.opened && !confirm.opened && !help.opened
@@ -73,7 +73,9 @@ Item {
     Shortcut { sequence: "P"; enabled: win.keysFree; onActivated: printerDialog.open() }
     Shortcut { sequence: "I"; enabled: win.keysFree; onActivated: backend.showInbox() }
     Shortcut { sequence: "R"; enabled: win.keysFree; onActivated: win.spinning = !win.spinning }
-    Shortcut { sequence: "Escape"; enabled: win.keysFree && backend.slice === "slicing"; onActivated: backend.cancelSlice() }
+    // Escape cancels what's running or, with nothing running, goes back a
+    // step. An open dialog takes it first and closes.
+    Shortcut { sequence: "Escape"; enabled: win.keysFree && backend.backAction !== ""; onActivated: backend.goBack() }
     Shortcut { sequences: ["Up", "]"]; enabled: win.keysFree && win.sliced; onActivated: win.pickLayer(backend.previewLayer + 1) }
     Shortcut { sequences: ["Down", "["]; enabled: win.keysFree && win.sliced; onActivated: win.pickLayer(backend.previewLayer - 1) }
     Shortcut { sequence: "PgUp"; enabled: win.keysFree && win.sliced; onActivated: win.pickLayer(backend.previewLayer + 10) }
@@ -90,8 +92,11 @@ Item {
     }
 
     // Space walks the job forward: slice what's on the plate, then print it.
+    // On a plate Escape emptied, it puts the model back.
     function nextStep() {
-        if (sliced) {
+        if (backend.model === "none" && backend.previousModel !== "") {
+            backend.putBack()
+        } else if (sliced) {
             if (!backend.printerReady)
                 printerDialog.open()
             else if (canPrint)
@@ -113,7 +118,68 @@ Item {
     }
 
     readonly property string plateName: [qsTr("Textured PEI plate"), qsTr("Smooth PEI plate"), qsTr("Cool plate")][backend.plateType] || ""
-    readonly property string spoolName: backend.slot < 0 ? qsTr("External spool") : qsTr("AMS lite slot %1").arg(number(backend.slot + 1))
+    // What the printer says is on each spool holder, for slot -1 (the side)
+    // to 3; null until it has said.
+    function spool(slot) {
+        const spools = monitor.spools
+        return spools.length > slot + 1 ? spools[slot + 1] : null
+    }
+    function holderName(slot) {
+        return slot < 0 ? qsTr("External spool") : qsTr("AMS lite slot %1").arg(number(slot + 1))
+    }
+    function spoolText(slot) {
+        const s = spool(slot)
+        if (!s || !s.known)
+            return holderName(slot)
+        if (!s.loaded)
+            return qsTr("%1 · empty").arg(holderName(slot))
+        const what = s.name || s.type
+        return what ? qsTr("%1 · %2").arg(holderName(slot)).arg(what) : holderName(slot)
+    }
+    readonly property bool multicolor: backend.modelColors.length > 1
+    readonly property string spoolName: multicolor ? qsTr("%1 colours").arg(number(backend.modelColors.length))
+                                                   : spoolText(backend.slot)
+    // A colour of the model, as a Swatch takes it.
+    function colorSpool(index) {
+        return { known: true, loaded: true, color: backend.modelColors[index] || "" }
+    }
+    // Why a spool holder won't do for the slice, or "".
+    function slotWarning(slot) {
+        const s = spool(slot)
+        if (!s || !s.known)
+            return ""
+        if (!s.loaded)
+            return qsTr("Nothing is loaded in %1.").arg(holderName(slot))
+        const preset = backend.filaments[backend.filament] || ""
+        if (preset !== "" && !monitor.materialMatches(s.type, preset))
+            return qsTr("%1 has %2 loaded, but the filament is set to %3.").arg(holderName(slot)).arg(s.type)
+                .arg(preset.split("@")[0].trim())
+        return ""
+    }
+    // Said before printing when the chosen spools won't do for the slice.
+    readonly property string spoolWarning: {
+        if (!multicolor)
+            return slotWarning(backend.slot)
+        const colors = backend.modelColors.length
+        if (colors > 4)
+            return qsTr("This model has %1 colours, and the AMS lite holds four.").arg(number(colors))
+        const slots = backend.colorSlots
+        const said = []
+        for (let i = 0; i < slots.length; ++i) {
+            if (slots.indexOf(slots[i]) !== i) {
+                said.push(qsTr("Two colours print from %1.").arg(holderName(slots[i])))
+                continue
+            }
+            const w = slotWarning(slots[i])
+            const s = spool(slots[i])
+            if (w !== "")
+                said.push(w)
+            else if (s && s.known && s.color !== "" && !backend.colorsClose(backend.modelColors[i], s.color))
+                said.push(qsTr("The %1 part prints from %2, which holds a different colour.")
+                          .arg(backend.modelColors[i]).arg(holderName(slots[i])))
+        }
+        return said.join(" ")
+    }
 
     // The big word at the top: where the job stands.
     readonly property string activity: {
@@ -164,7 +230,10 @@ Item {
         if (!backend.engineReady)
             return qsTr("Oma3dprint slices with OrcaSlicer, and it isn't installed. Install it, or point OMA3DPRINT_ORCA_SLICER at its orca-slicer program.")
         switch (backend.model) {
-        case "none": return qsTr("Export an STL or 3MF from Blender to %1 and it appears here. Press I to open the folder.").arg(backend.inbox)
+        case "none":
+            if (backend.previousModel !== "")
+                return qsTr("Press Space to put %1 back, or export another model from Blender to %2.").arg(backend.previousModel).arg(backend.inbox)
+            return qsTr("Export an STL or 3MF from Blender to %1 and it appears here. Press I to open the folder.").arg(backend.inbox)
         case "unreadable": return qsTr("Can't open %1.").arg(backend.modelPath)
         case "notAModel": return qsTr("%1 isn't an STL or 3MF model.").arg(backend.modelPath)
         case "empty": return qsTr("%1 has no triangles in it.").arg(backend.modelPath)
@@ -263,7 +332,12 @@ Item {
             geometry: backend.mesh
             visible: backend.model === "ready" && !win.sliced
             materials: Q3D.PrincipledMaterial {
-                baseColor: backend.modelFits ? Qt.tint(theme.background, Qt.alpha(theme.accent, 0.85)) : win.warning
+                // A model of several colours shows them; one of a single
+                // colour takes the theme's.
+                readonly property bool colored: backend.modelColors.length > 1
+                vertexColorsEnabled: colored
+                baseColor: !backend.modelFits ? win.warning
+                         : colored ? "white" : Qt.tint(theme.background, Qt.alpha(theme.accent, 0.85))
                 roughness: 0.6
                 metalness: 0
                 opacity: backend.slice === "slicing" ? 0.5 : 1
@@ -453,6 +527,13 @@ Item {
                     text: backend.supports ? qsTr("%1% · with supports").arg(win.number(backend.infill))
                                            : qsTr("%1% · no supports").arg(win.number(backend.infill))
                 }
+                Caption { text: qsTr("Walls") }
+                SettingValue {
+                    objectName: "wallsValue"
+                    text: qsTr("%1 · top %2 · bottom %3").arg(backend.tuned.wall_loops)
+                                                         .arg(backend.tuned.top_shell_layers)
+                                                         .arg(backend.tuned.bottom_shell_layers)
+                }
                 Caption { text: qsTr("Plate") }
                 SettingValue { text: win.plateName }
             }
@@ -578,11 +659,12 @@ Item {
                     Layout.preferredHeight: win.px(48)
                     leftPadding: win.px(20)
                     rightPadding: win.px(20)
-                    visible: backend.slice === "slicing"
-                    text: qsTr("Cancel")
+                    visible: backend.backAction !== ""
+                    text: backend.backAction === "cancel" ? qsTr("Cancel") : qsTr("Back")
                     flat: true
+                    focusPolicy: Qt.NoFocus
                     Material.roundedScale: theme.radius
-                    onClicked: backend.cancelSlice()
+                    onClicked: backend.goBack()
                 }
                 Button {
                     id: mainButton
@@ -590,9 +672,10 @@ Item {
                     Layout.preferredHeight: win.px(48)
                     leftPadding: win.px(20)
                     rightPadding: win.px(20)
-                    text: win.sliced ? qsTr("Print") : qsTr("Slice")
+                    readonly property bool puttingBack: backend.model === "none" && backend.previousModel !== ""
+                    text: puttingBack ? qsTr("Put back") : win.sliced ? qsTr("Print") : qsTr("Slice")
                     highlighted: true
-                    enabled: win.sliced ? !win.sending : win.canSlice
+                    enabled: puttingBack || (win.sliced ? !win.sending : win.canSlice)
                     Material.roundedScale: theme.radius
                     onClicked: win.nextStep()
                     // A highlighted button colors its caption by Material's own
@@ -607,6 +690,40 @@ Item {
                 }
             }
         }
+    }
+
+    // A spool's color, as a dot, or a ring for an empty slot; nothing when
+    // the printer hasn't said.
+    component Swatch: Rectangle {
+        property var spool: null
+        visible: !!spool && spool.known && (!spool.loaded || spool.color !== "")
+        implicitWidth: win.px(14)
+        implicitHeight: win.px(14)
+        radius: width / 2
+        color: spool && spool.loaded && spool.color ? spool.color : "transparent"
+        border.width: 1
+        border.color: win.dim
+    }
+
+    // A tuned setting: shows what the next slice uses, the preset's own until
+    // changed, and sets it.
+    component TunedCount: SpinBox {
+        required property string key
+        Layout.preferredHeight: win.px(52)
+        value: Number(backend.tuned[key])
+        onValueModified: backend.setTuned(key, String(value))
+        Material.roundedScale: theme.radius
+    }
+    component TunedChoice: ComboBox {
+        required property string key
+        // [{ value: OrcaSlicer's, label: the window's }]
+        property var choices: []
+        Layout.fillWidth: true
+        Layout.preferredHeight: win.px(52)
+        model: choices.map(choice => choice.label)
+        currentIndex: choices.findIndex(choice => choice.value === backend.tuned[key])
+        onActivated: (index) => backend.setTuned(key, choices[index].value)
+        Material.roundedScale: theme.radius
     }
 
     component Sheet: Popup {
@@ -627,11 +744,22 @@ Item {
         id: settingsDialog
         objectName: "settingsDialog"
         width: Math.min(win.width - win.px(40), win.px(480))
+        // Taller than the window, it scrolls.
+        height: Math.min(implicitHeight, win.height - win.px(40))
         onOpened: qualityBox.forceActiveFocus()
 
+        Flickable {
+            id: settingsFlick
+            anchors.fill: parent
+            implicitHeight: settingsGrid.implicitHeight
+            contentHeight: settingsGrid.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+
         GridLayout {
-            anchors.left: parent.left
-            anchors.right: parent.right
+            id: settingsGrid
+            width: settingsFlick.width
             columns: 2
             columnSpacing: win.px(18)
             rowSpacing: win.px(10)
@@ -709,28 +837,212 @@ Item {
                 Material.roundedScale: theme.radius
             }
 
-            Label { text: qsTr("Spool") }
+            Label {
+                visible: !win.multicolor
+                text: qsTr("Spool")
+            }
             ComboBox {
+                id: spoolBox
+                visible: !win.multicolor
                 Layout.preferredHeight: win.px(52)
                 objectName: "spoolBox"
                 Layout.fillWidth: true
-                model: [qsTr("External spool"), qsTr("AMS lite slot %1").arg(win.number(1)),
-                        qsTr("AMS lite slot %1").arg(win.number(2)), qsTr("AMS lite slot %1").arg(win.number(3)),
-                        qsTr("AMS lite slot %1").arg(win.number(4))]
+                model: [win.spoolText(-1), win.spoolText(0), win.spoolText(1), win.spoolText(2), win.spoolText(3)]
                 currentIndex: backend.slot + 1
                 onActivated: (index) => backend.slot = index - 1
                 Material.roundedScale: theme.radius
+                // Each spool with the color the printer reports for it.
+                contentItem: RowLayout {
+                    spacing: win.px(10)
+                    Swatch {
+                        id: currentSwatch
+                        Layout.leftMargin: win.px(16)
+                        spool: win.spool(spoolBox.currentIndex - 1)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: currentSwatch.visible ? 0 : win.px(16)
+                        text: spoolBox.displayText
+                        font: spoolBox.font
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                delegate: ItemDelegate {
+                    required property int index
+                    required property string modelData
+                    width: ListView.view ? ListView.view.width : implicitWidth
+                    highlighted: spoolBox.highlightedIndex === index
+                    contentItem: RowLayout {
+                        spacing: win.px(10)
+                        // Holds the dot's place, so the names line up.
+                        Item {
+                            implicitWidth: win.px(14)
+                            implicitHeight: win.px(14)
+                            Swatch { anchors.fill: parent; spool: win.spool(index - 1) }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+            // A model of several colours: which AMS slot each prints from.
+            Label {
+                visible: win.multicolor
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: win.px(14)
+                text: qsTr("Colours")
+            }
+            ColumnLayout {
+                objectName: "colorSlots"
+                visible: win.multicolor
+                Layout.fillWidth: true
+                spacing: win.px(6)
+                Repeater {
+                    model: win.multicolor ? backend.modelColors : []
+                    RowLayout {
+                        id: colorRow
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: win.px(10)
+                        Swatch {
+                            implicitWidth: win.px(20)
+                            implicitHeight: win.px(20)
+                            spool: win.colorSpool(colorRow.index)
+                        }
+                        Label { text: "→"; color: win.dim }
+                        ComboBox {
+                            id: colorBox
+                            objectName: "colorSlot" + colorRow.index
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: win.px(52)
+                            model: [win.spoolText(0), win.spoolText(1), win.spoolText(2), win.spoolText(3)]
+                            currentIndex: backend.colorSlots[colorRow.index] !== undefined ? backend.colorSlots[colorRow.index] : -1
+                            onActivated: (i) => backend.setColorSlot(colorRow.index, i)
+                            Material.roundedScale: theme.radius
+                            contentItem: RowLayout {
+                                spacing: win.px(10)
+                                Swatch {
+                                    id: slotSwatch
+                                    Layout.leftMargin: win.px(16)
+                                    spool: win.spool(colorBox.currentIndex)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: slotSwatch.visible ? 0 : win.px(16)
+                                    text: colorBox.displayText
+                                    font: colorBox.font
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            delegate: ItemDelegate {
+                                required property int index
+                                required property string modelData
+                                width: ListView.view ? ListView.view.width : implicitWidth
+                                highlighted: colorBox.highlightedIndex === index
+                                contentItem: RowLayout {
+                                    spacing: win.px(10)
+                                    Item {
+                                        implicitWidth: win.px(14)
+                                        implicitHeight: win.px(14)
+                                        Swatch { anchors.fill: parent; spool: win.spool(index) }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Label {
+                Layout.columnSpan: 2
+                Layout.fillWidth: true
+                visible: win.spoolWarning !== ""
+                text: win.spoolWarning
+                color: win.warning
+                wrapMode: Text.Wrap
             }
 
-            Button {
+            // The settings people change by hand, over the quality's own.
+            Label {
                 Layout.columnSpan: 2
-                Layout.alignment: Qt.AlignRight
-                Layout.topMargin: win.px(6)
-                text: qsTr("Done")
-                flat: true
-                Material.roundedScale: theme.radius
-                onClicked: settingsDialog.close()
+                Layout.topMargin: win.px(12)
+                text: qsTr("Fine tuning")
+                font.pixelSize: win.px(17)
+                font.bold: true
             }
+
+            Label { text: qsTr("Walls") }
+            TunedCount { objectName: "wallsBox"; key: "wall_loops"; from: 1; to: 10 }
+
+            Label { text: qsTr("Top layers") }
+            TunedCount { objectName: "topBox"; key: "top_shell_layers"; from: 0; to: 20 }
+
+            Label { text: qsTr("Bottom layers") }
+            TunedCount { objectName: "bottomBox"; key: "bottom_shell_layers"; from: 0; to: 20 }
+
+            Label { text: qsTr("Infill pattern") }
+            TunedChoice {
+                objectName: "patternBox"
+                key: "sparse_infill_pattern"
+                choices: [{ value: "grid", label: qsTr("Grid") }, { value: "gyroid", label: qsTr("Gyroid") },
+                          { value: "cubic", label: qsTr("Cubic") }, { value: "honeycomb", label: qsTr("Honeycomb") },
+                          { value: "zig-zag", label: qsTr("Lines") }]
+            }
+
+            Label { text: qsTr("Brim") }
+            TunedChoice {
+                objectName: "brimBox"
+                key: "brim_type"
+                choices: [{ value: "auto_brim", label: qsTr("Where needed") }, { value: "no_brim", label: qsTr("None") },
+                          { value: "outer_only", label: qsTr("All round") }, { value: "brim_ears", label: qsTr("Mouse ears") }]
+            }
+
+            Label { text: qsTr("Seam") }
+            TunedChoice {
+                objectName: "seamBox"
+                key: "seam_position"
+                choices: [{ value: "aligned", label: qsTr("Aligned") }, { value: "back", label: qsTr("At the back") },
+                          { value: "nearest", label: qsTr("Nearest") }, { value: "random", label: qsTr("Scattered") }]
+            }
+
+            Label { text: qsTr("Ironing") }
+            Switch {
+                objectName: "ironingSwitch"
+                checked: backend.tuned.ironing_type === "top"
+                onToggled: backend.setTuned("ironing_type", checked ? "top" : "no ironing")
+                text: checked ? qsTr("Smooths the top") : qsTr("Off")
+            }
+
+            RowLayout {
+                Layout.columnSpan: 2
+                Layout.fillWidth: true
+                Layout.topMargin: win.px(6)
+                Button {
+                    objectName: "resetTuned"
+                    visible: backend.tunedKeys.length > 0
+                    text: qsTr("Back to the preset")
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    onClicked: backend.resetTuned()
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Done")
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    onClicked: settingsDialog.close()
+                }
+            }
+        }
         }
     }
 
@@ -857,16 +1169,43 @@ Item {
                 rowSpacing: win.px(4)
                 Label { text: qsTr("Printer"); color: win.dim }
                 Label { text: backend.host }
-                Label { text: qsTr("Spool"); color: win.dim }
-                Label { text: win.spoolName }
+                Label {
+                    Layout.alignment: Qt.AlignTop
+                    text: win.multicolor ? qsTr("Colours") : qsTr("Spool")
+                    color: win.dim
+                }
+                RowLayout {
+                    visible: !win.multicolor
+                    spacing: win.px(8)
+                    Swatch { spool: win.spool(backend.slot) }
+                    Label { text: win.spoolName }
+                }
+                ColumnLayout {
+                    visible: win.multicolor
+                    spacing: win.px(4)
+                    Repeater {
+                        model: win.multicolor ? backend.modelColors : []
+                        RowLayout {
+                            id: confirmRow
+                            required property int index
+                            spacing: win.px(8)
+                            Swatch { spool: win.colorSpool(confirmRow.index) }
+                            Label { text: "→"; color: win.dim }
+                            Swatch { spool: win.spool(backend.colorSlots[confirmRow.index]) }
+                            Label { text: win.spoolText(backend.colorSlots[confirmRow.index]) }
+                        }
+                    }
+                }
                 Label { text: qsTr("Plate"); color: win.dim }
                 Label { text: win.plateName }
             }
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                color: win.dim
-                text: qsTr("Make sure the plate is clear and the right filament is loaded.")
+                objectName: "confirmNote"
+                color: win.spoolWarning !== "" ? win.warning : win.dim
+                text: win.spoolWarning !== "" ? qsTr("%1 Make sure the plate is clear.").arg(win.spoolWarning)
+                                              : qsTr("Make sure the plate is clear and the right filament is loaded.")
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -915,7 +1254,7 @@ Item {
                     { keys: "PgUp  PgDn", action: qsTr("Ten layers at a time") },
                     { keys: "Home  End", action: qsTr("First or last layer") },
                     { keys: "L", action: qsTr("Play or pause the layers") },
-                    { keys: "Esc", action: qsTr("Stop slicing") },
+                    { keys: "Esc", action: qsTr("Cancel, or go back a step") },
                     { keys: "I", action: qsTr("Open the inbox folder") },
                     { keys: "P", action: qsTr("Printer settings") },
                     { keys: qsTr("Drag"), action: qsTr("Turn the plate") },
