@@ -199,5 +199,12 @@
   "Where needed": "Where needed",
   "Zoom": "Zoom",
   "Zoom in or out": "Zoom in or out",
-  "Zoom in, out, or reset": "Zoom in, out, or reset"
+  "Zoom in, out, or reset": "Zoom in, out, or reset",
+  "Stopping the print": "Stopping the print",
+  "Stop print": "Stop print",
+  "The printer didn't stop. Stop it on the printer's screen.": "The printer didn't stop. Stop it on the printer's screen.",
+  "Stop this print?": "Stop this print?",
+  "It can't be resumed. Press Enter to stop it, or Esc to keep printing.": "It can't be resumed. Press Enter to stop it, or Esc to keep printing.",
+  "Keep printing": "Keep printing",
+  "Stop the print": "Stop the print"
 }

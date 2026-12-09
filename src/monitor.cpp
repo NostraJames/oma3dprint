@@ -26,6 +26,9 @@ Monitor::Monitor(const QString &configPath, QObject *parent)
       m_configPath(configPath.isEmpty()
                        ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/oma3dprint/printer.json"
                        : configPath) {
+    m_stopTimeout.setSingleShot(true);
+    m_stopTimeout.setInterval(15000);
+    connect(&m_stopTimeout, &QTimer::timeout, this, [this] { setStopping("failed"); });
     QFile file(m_configPath);
     if (file.open(QIODevice::ReadOnly)) {
         const QJsonObject saved = QJsonDocument::fromJson(file.readAll()).object();
@@ -168,6 +171,41 @@ double Monitor::fillHeight() const {
     return m_path.min.z() + (m_path.max.z() - m_path.min.z()) * percent() / 100.0;
 }
 
+bool Monitor::canStop() const {
+    const QString now = state();
+    return (m_connection == "online" || m_connection == "demo")
+           && (now == "PREPARE" || now == "RUNNING" || now == "PAUSE");
+}
+
+QByteArray Monitor::stopRequest() {
+    const QJsonObject print{{"sequence_id", "0"}, {"command", "stop"}, {"param", ""}};
+    return QJsonDocument(QJsonObject{{"print", print}}).toJson(QJsonDocument::Compact);
+}
+
+void Monitor::stopPrint() {
+    if (!canStop())
+        return;
+    if (m_connection == "demo") {
+        m_demo.stop();
+        applyReport(QJsonObject{{"gcode_state", "FAILED"}, {"stg_cur", 255},
+                                {"nozzle_target_temper", 0}, {"bed_target_temper", 0}});
+        return;
+    }
+    setStopping("stopping");
+    // The printer's answer to the request isn't proof, so only its state is.
+    m_stopTimeout.start();
+    m_mqtt.publish("device/" + m_serial + "/request", stopRequest());
+}
+
+void Monitor::setStopping(const QString &stopping) {
+    if (stopping == m_stopping)
+        return;
+    m_stopping = stopping;
+    if (stopping != "stopping")
+        m_stopTimeout.stop();
+    emit stoppingChanged();
+}
+
 void Monitor::start() {
     if (!m_host.isEmpty() && !m_serial.isEmpty() && !m_accessCode.isEmpty())
         openLink();
@@ -192,6 +230,7 @@ void Monitor::connectPrinter(const QString &host, const QString &serial, const Q
     }
 
     m_print = {};
+    setStopping({});
     clearSpools();
     m_modelJob.clear();
     m_localModel.clear();
@@ -323,6 +362,10 @@ void Monitor::applyReport(const QJsonObject &report) {
     }
     if (spoolsMoved)
         emit spoolsChanged();
+    // The job has ended, so any stop asked for is settled.
+    const QString now = state();
+    if (now != "PREPARE" && now != "RUNNING" && now != "PAUSE")
+        setStopping({});
     emit statusChanged();
     emit fillChanged();
     fetchModelIfNeeded();

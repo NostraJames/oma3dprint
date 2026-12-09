@@ -560,6 +560,19 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void stopsOnlyAJobItCanReach() {
+        const QJsonObject print = QJsonDocument::fromJson(Monitor::stopRequest()).object().value("print").toObject();
+        QCOMPARE(print.value("command").toString(), QString("stop"));
+
+        // A job in the last report, but no link: nothing is asked.
+        QTemporaryDir dir;
+        Monitor monitor(dir.filePath("printer.json"));
+        monitor.applyReport(QJsonObject{{"gcode_state", "RUNNING"}});
+        QVERIFY(!monitor.canStop());
+        monitor.stopPrint();
+        QCOMPARE(monitor.stopping(), QString());
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language, theme and config, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -710,6 +723,21 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        // K asks before stopping; Escape keeps printing, Enter stops.
+        auto *stop = view->findChild<QObject *>("stopConfirm");
+        QVERIFY(stop);
+        QTRY_VERIFY(backend.canStop());
+        QTest::keyClick(window, 'k');
+        QTRY_VERIFY(stop->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!stop->property("visible").toBool());
+        QVERIFY(backend.canStop());
+        QTest::keyClick(window, 'k');
+        QTRY_VERIFY(stop->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.state(), QString("FAILED"));
+        QTRY_VERIFY(!stop->property("visible").toBool());
 
         QTest::keyClick(window, 's');
         QTRY_VERIFY(settings->property("opened").toBool());

@@ -21,9 +21,13 @@ Item {
     readonly property color warning: theme.colors.red || "#e06c75"
     readonly property bool working: monitor.state === "PREPARE" || monitor.state === "RUNNING"
                                     || monitor.state === "PAUSE"
+    readonly property bool stoppable: working && (monitor.connection === "online" || monitor.connection === "demo")
+                                      && monitor.stopping !== "stopping"
+    // Nothing left to stop: the question goes away by itself.
+    onStoppableChanged: if (!stoppable) stopConfirm.close()
 
-    // The view: the camera circles the model, turning by itself unless paused
-    // or dragged.
+    // The view: the camera circles the model; it turns slowly by itself until
+    // dragged.
     property real yaw: 35
     property real tilt: 24
     property real zoom: 1
@@ -40,7 +44,7 @@ Item {
     readonly property bool narrow: width < 760
 
     // Bare keys stay out of the way while the settings' fields take typing.
-    readonly property bool keysFree: win.visible && !settings.opened
+    readonly property bool keysFree: win.visible && !settings.opened && !stopConfirm.opened
     // Escape is the window's, to go back to the plate, unless a popup is
     // open to take it.
     readonly property bool escapeFree: keysFree && !help.opened
@@ -48,6 +52,7 @@ Item {
     Shortcut { sequence: "?"; enabled: win.keysFree; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: win.keysFree; onActivated: Qt.quit() }
     Shortcut { sequence: "Space"; enabled: win.keysFree; onActivated: win.spinning = !win.spinning }
+    Shortcut { sequence: "K"; enabled: win.keysFree && win.stoppable && !help.opened; onActivated: stopConfirm.open() }
     Shortcut { sequence: "S"; enabled: win.keysFree; onActivated: settings.open() }
     Shortcut { sequences: ["+", "="]; enabled: win.keysFree; onActivated: win.zoomBy(1.15) }
     Shortcut { sequence: "-"; enabled: win.keysFree; onActivated: win.zoomBy(1 / 1.15) }
@@ -261,10 +266,10 @@ Item {
             target: null
             property real startYaw
             property real startTilt
-            onActiveChanged: if (active) { startYaw = win.yaw; startTilt = win.tilt }
+            onActiveChanged: if (active) { startYaw = win.yaw; startTilt = win.tilt; win.spinning = false }
             onTranslationChanged: if (active) {
                 win.yaw = startYaw - translation.x * 0.4
-                win.tilt = Math.max(-10, Math.min(85, startTilt + translation.y * 0.3))
+                win.tilt = Math.max(-90, Math.min(90, startTilt + translation.y * 0.4))
             }
         }
 
@@ -519,6 +524,16 @@ Item {
                 }
             }
 
+            Caption {
+                objectName: "stopNews"
+                Layout.fillWidth: true
+                visible: win.working && monitor.stopping !== ""
+                text: monitor.stopping === "failed" ? qsTr("The printer didn't stop. Stop it on the printer's screen.")
+                                                    : qsTr("Stopping the print")
+                color: win.warning
+                wrapMode: Text.Wrap
+            }
+
             // A bar cut into fifty cells, one per two percent.
             Item {
                 Layout.fillWidth: true
@@ -653,6 +668,70 @@ Item {
         }
     }
 
+    // A stopped print can't be resumed, so it's asked once.
+    Popup {
+        id: stopConfirm
+        objectName: "stopConfirm"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 80, 420)
+        modal: true
+        focus: true
+        padding: 24
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || win.faint
+            radius: theme.radius
+        }
+
+        function accept() {
+            stopConfirm.close()
+            monitor.stopPrint()
+        }
+
+        Shortcut { sequences: ["Return", "Enter"]; enabled: stopConfirm.opened; onActivated: stopConfirm.accept() }
+
+        ColumnLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Stop this print?")
+                font.pixelSize: 22
+                font.bold: true
+                wrapMode: Text.Wrap
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("It can't be resumed. Press Enter to stop it, or Esc to keep printing.")
+                color: win.dim
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Keep printing")
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    onClicked: stopConfirm.close()
+                }
+                Button {
+                    objectName: "stopAccept"
+                    text: qsTr("Stop print")
+                    flat: true
+                    Material.foreground: win.warning
+                    Material.roundedScale: theme.radius
+                    onClicked: stopConfirm.accept()
+                }
+            }
+        }
+    }
+
     Popup {
         id: help
         objectName: "help"
@@ -679,6 +758,7 @@ Item {
                     { keys: qsTr("Drag"), action: qsTr("Turn the model") },
                     { keys: "+  −", action: qsTr("Zoom in or out") },
                     { keys: "0", action: qsTr("Reset the view") },
+                    { keys: "K", action: qsTr("Stop the print") },
                     { keys: "S", action: qsTr("Printer settings") },
                     { keys: "Tab", action: qsTr("Slice and send a model") },
                     { keys: "Esc", action: qsTr("Back to the plate") },

@@ -130,6 +130,9 @@ plate, then a send's error, then the slice, then the model off the plate (the
 file stays in the inbox, and **Space** puts it back). Once the print command
 has gone out, Esc can't take it back, and it never stops a print.
 
+To stop a print, press **K** in the printer view, then **Enter** to confirm. A
+stopped print can't be resumed.
+
 **Two or more colours.** A 3MF whose parts have colours (the 3MF's base
 materials or colour groups) prints in those colours from the AMS lite. The
 plate shows the model in its colours, and the slicing settings (**E**) list
@@ -180,6 +183,7 @@ on the printer view.
 | --- | --- |
 | **Space** | Pause or resume the turning |
 | **S** | Printer settings |
+| **K** | Stop the print (asks first) |
 | **Esc** | Back to the plate (it never stops a print) |
 
 Like the plate, the printer view fits the window: in a big one the model sits

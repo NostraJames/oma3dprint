@@ -314,6 +314,13 @@ Item {
             eulerRotation.y: win.yaw + 150
             brightness: 0.35
         }
+        // The other two shine downward, so this one lights the underside,
+        // fading in as the camera drops below the plate.
+        Q3D.DirectionalLight {
+            eulerRotation.x: 60
+            eulerRotation.y: win.yaw - 30
+            brightness: 0.9 * Math.max(0, Math.min(1, -win.tilt / 15))
+        }
 
         // The A1's plate, with a line every 16 mm.
         Q3D.Model {
@@ -389,7 +396,7 @@ Item {
             onActiveChanged: if (active) { startYaw = win.yaw; startTilt = win.tilt; win.spinning = false }
             onTranslationChanged: if (active) {
                 win.yaw = startYaw - translation.x * 0.4
-                win.tilt = Math.max(-5, Math.min(88, startTilt + translation.y * 0.3))
+                win.tilt = Math.max(-90, Math.min(90, startTilt + translation.y * 0.4))
             }
         }
 

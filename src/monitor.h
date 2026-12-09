@@ -41,6 +41,10 @@ class Monitor : public QObject {
     // is downloading one; -1 otherwise.
     Q_PROPERTY(int downloadPercent READ downloadPercent NOTIFY statusChanged)
 
+    // A stop asked of the printer: "" when none, "stopping" until the printer
+    // says the job has ended, or "failed" when it carried on.
+    Q_PROPERTY(QString stopping READ stopping NOTIFY stoppingChanged)
+
     // "none", "waiting" (for the printer to finish downloading the job),
     // "loading", "ready", or why there is none: "notOnPrinter",
     // "downloadFailed", "missingTool", "noGcode".
@@ -85,6 +89,12 @@ public:
     bool downloading() const;
     int preparePercent() const;
 
+    QString stopping() const { return m_stopping; }
+    // Whether there is a job to stop and a printer to tell.
+    bool canStop() const;
+    // Asks the printer to end the job. It can't be resumed.
+    Q_INVOKABLE void stopPrint();
+    static QByteArray stopRequest();
     QString model() const { return m_model; }
     QQuick3DGeometry *toolpath() { return &m_toolpath; }
     QQuick3DGeometry *grid() { return &m_grid; }
@@ -115,6 +125,7 @@ signals:
     void connectionChanged();
     void settingsChanged();
     void statusChanged();
+    void stoppingChanged();
     void modelChanged();
     void fillChanged();
     void spoolsChanged();
@@ -124,6 +135,7 @@ private:
     void setConnection(const QString &connection, const QString &error = {});
     void setModel(const QString &model);
     void openLink();
+    void setStopping(const QString &stopping);
     void reconnectLater();
     void fetchModelIfNeeded();
     void demoTick();
@@ -143,6 +155,9 @@ private:
     int m_trayBits = -1;
 
     MqttClient m_mqtt;
+    QString m_stopping;
+    // How long the printer has to end a job before the stop counts as failed.
+    QTimer m_stopTimeout;
     QTimer m_retry;
     int m_retryDelay = 2000;
 
