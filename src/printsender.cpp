@@ -36,11 +36,14 @@ PrintSender::PrintSender(QObject *parent) : QObject(parent) {
         subtask.chop(QStringLiteral(".gcode.3mf").size());
         switch (readAnswer(print, m_status, subtask)) {
         case Answer::Waiting:
+            if (m_status.value("gcode_state").toString() != "FAILED")
+                m_staleFailed = false;
             return;
         case Answer::Acknowledged:
             // From here on only what the printer reports next counts; ask it
             // for everything, since it otherwise sends only what changed.
             m_acknowledged = true;
+            m_failedSeen = m_staleFailed = false;
             m_status = {};
             m_timeout.start(startTimeout);
             m_mqtt.publish("device/" + m_printer.serial + "/request",
@@ -50,6 +53,15 @@ PrintSender::PrintSender(QObject *parent) : QObject(parent) {
         case Answer::Rejected:
             return fail("rejected", print.value("reason").toString());
         case Answer::Failed:
+            // A job of the same name that failed or was cancelled earlier leaves
+            // FAILED on the printer until the new one starts: the first FAILED
+            // seen is that leftover, not this job. A later one is real.
+            if (!m_failedSeen) {
+                m_failedSeen = m_staleFailed = true;
+                return;
+            }
+            if (m_staleFailed)
+                return;
             return fail("failed", QString::number(m_status.value("print_error").toInteger()));
         case Answer::Started:
             m_timeout.stop();
@@ -244,6 +256,7 @@ void PrintSender::send(const Printer &printer, const QString &file, const Option
 void PrintSender::startPrint() {
     setStage("starting");
     m_acknowledged = false;
+    m_failedSeen = m_staleFailed = false;
     m_status = {};
     m_timeout.start(answerTimeout);
     const QString clientId = QString("plate-%1").arg(QRandomGenerator::global()->generate(), 8, 16, QChar('0'));

@@ -88,5 +88,7 @@ private:
     // partial reports, and whether it has acknowledged it.
     QJsonObject m_status;
     bool m_acknowledged = false;
+    bool m_failedSeen = false;
+    bool m_staleFailed = false;
     std::unique_ptr<QEventLoopLocker> m_keepAlive;
 };
