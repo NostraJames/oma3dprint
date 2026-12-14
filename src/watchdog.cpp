@@ -38,6 +38,8 @@ double Watchdog::difference(const QImage &a, const QImage &b, int &shift) {
     // A light switched on or off moves nearly every pixel the same way (the
     // median); a print, a tangle or leftovers move only some.
     std::array<long, 511> histogram{};
+    if (a.isNull() || a.size() != b.size())
+        return 0;
     for (int y = 0; y < a.height(); ++y) {
         const uchar *pa = a.constScanLine(y), *pb = b.constScanLine(y);
         for (int x = 0; x < a.width(); ++x)
@@ -254,18 +256,20 @@ void Watchdog::onFrame(const QImage &image, qint64 now) {
         return;
     }
     // The one to compare with: the newest at least a window old.
-    const Sample *reference = nullptr;
+    // Kept as a copy: pruning below can destroy the sample it came from
+    // (after a camera stall the reference is older than twice the window).
+    QImage reference;
     for (const Sample &s : m_samples)
         if (now - s.at >= m_limits.sceneWindow)
-            reference = &s;
+            reference = s.gray;
     m_samples.push_back({now, gray, mean});
     while (!m_samples.empty() && now - m_samples.front().at > m_limits.sceneWindow * 2)
         m_samples.pop_front();
-    if (!reference)
+    if (reference.isNull())
         return;
 
     int shift = 0;
-    const double changed = difference(gray, reference->gray, shift);
+    const double changed = difference(gray, reference, shift);
     if (std::abs(shift) > lightJump) {
         forget(); // the light was switched: what came before can't be compared
         m_samples.push_back({now, gray, mean});
