@@ -272,7 +272,6 @@ private:
     QDateTime m_inboxSeen;
     Mesh m_mesh;
     int m_meshGeneration = 0;
-    QThreadPool m_pool;
 
     int m_quality = -1, m_filament = -1;
     QString m_qualityName = "0.20mm Standard @BBL A1", m_filamentName = "Bambu PLA Basic @BBL A1";
@@ -319,4 +318,7 @@ private:
     MeshGeometry m_meshGeometry;
     LineGeometry m_toolpathGeometry;
     LineGeometry m_bedGeometry;
+    // Last, so it is destroyed first: it waits for a mesh load still running,
+    // which posts its result back to this object.
+    QThreadPool m_pool;
 };
