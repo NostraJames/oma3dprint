@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 
 Slicer::Slicer(QObject *parent) : QObject(parent) {}
@@ -31,10 +32,39 @@ QJsonObject Slicer::processPreset(const QJsonObject &base, const SliceJob &job) 
     return preset;
 }
 
+QString Slicer::bedTempKey(const QString &plateType) {
+    if (plateType == "High Temp Plate")
+        return "hot_plate_temp";
+    if (plateType == "Cool Plate")
+        return "cool_plate_temp";
+    return "textured_plate_temp";
+}
+
+QJsonObject Slicer::filamentPreset(const QJsonObject &base, const SliceJob &job) {
+    QJsonObject preset = base;
+    // Filament settings are lists with a value for each extruder; there is one.
+    auto set = [&](const QString &key, int degrees) {
+        preset.insert(key, QJsonArray{QString::number(degrees)});
+    };
+    if (job.nozzleTemp > 0) {
+        set("nozzle_temperature", job.nozzleTemp);
+        set("nozzle_temperature_initial_layer", job.nozzleTemp);
+    }
+    if (job.bedTemp > 0) {
+        const QString key = bedTempKey(job.plateType);
+        set(key, job.bedTemp);
+        set(key + "_initial_layer", job.bedTemp);
+    }
+    preset.remove("inherits");
+    return preset;
+}
+
 QStringList Slicer::arguments(const Engine &engine, const SliceJob &job, const QString &processFile,
                               const QString &dataDir) {
     const QString outputDir = QFileInfo(processFile).absolutePath();
-    const QString filament = engine.vendorDir() + "/filament/" + job.filament + ".json";
+    // The preset itself, or Plate's copy of it when the job sets temperatures.
+    const QString filament = tunesFilament(job) ? outputDir + "/filament.json"
+                                                : engine.vendorDir() + "/filament/" + job.filament + ".json";
     QStringList filaments{filament}, ids;
     if (!job.partFiles.isEmpty()) {
         filaments.clear();
@@ -115,6 +145,14 @@ void Slicer::slice(const SliceJob &job) {
     if (!preset.open(QIODevice::WriteOnly) || preset.write(QJsonDocument(processPreset(base, job)).toJson()) < 0)
         return emit failed("cantWrite", outputDir);
     preset.close();
+    if (tunesFilament(job)) {
+        const QJsonObject filament = m_engine.resolvedPreset("filament", job.filament);
+        if (filament.isEmpty())
+            return emit failed("engine", "Can't read the preset " + job.filament);
+        QFile file(m_work->filePath("filament.json"));
+        if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(filamentPreset(filament, job)).toJson()) < 0)
+            return emit failed("cantWrite", outputDir);
+    }
     QDir().mkpath(m_work->filePath("data"));
 
     SliceJob run = job;

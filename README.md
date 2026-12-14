@@ -146,10 +146,16 @@ holds a different material or colour, or two colours share a slot. Every colour
 uses the Filament setting's preset. An STL has no colours, so it always prints
 in one.
 
+**Temperatures.** The slicing settings (**E**) show the nozzle and bed
+temperatures of the filament you picked (the bed's for the chosen plate). Change
+either and the slice uses yours, first layer and all; set it back to the
+filament's own value, or pick another filament or plate, and it returns to the
+preset. The nozzle takes 150 to 300 °C, the bed up to 100 °C.
+
 **Fine tuning.** Under the preset's own settings, the slicing settings (**E**)
 let you change the walls, top and bottom layers, infill pattern, brim, seam and
 ironing. Each shows what the quality preset uses until you change it; your
-changes stay when you switch quality, and **Back to the preset** clears them.
+changes stay when you switch quality, and **Back to the preset** clears them, the temperatures too.
 More walls is what makes a print stronger and heavier: 6 walls makes most
 thin parts solid.
 

@@ -24,6 +24,10 @@ struct SliceJob {
     // OrcaSlicer's name for the plate: "Textured PEI Plate", "High Temp Plate"
     // (smooth PEI), "Cool Plate".
     QString plateType = "Textured PEI Plate";
+    // The filament's own temperatures, in °C, replaced when above 0: the
+    // nozzle's, and the bed's for the plate chosen above (all layers).
+    int nozzleTemp = 0;
+    int bedTemp = 0;
     // A model of more than one colour: one mesh per colour, each printed
     // with its own filament (1, 2, ...), all with the `filament` preset. They
     // go to OrcaSlicer as STLs assembled into one object, in place of `model`.
@@ -57,6 +61,14 @@ public:
     // The arguments OrcaSlicer gets for `job`, its presets written to `dir`.
     static QStringList arguments(const Engine &engine, const SliceJob &job, const QString &processFile,
                                  const QString &dataDir);
+    // The filament preset Plate writes when the job sets a temperature: the
+    // chosen one (`base`, all it inherits merged in) with the nozzle and
+    // bed temperatures over it, for the first layer and the rest alike.
+    static QJsonObject filamentPreset(const QJsonObject &base, const SliceJob &job);
+    // Whether `job` changes the filament's temperatures, so it needs its own file.
+    static bool tunesFilament(const SliceJob &job) { return job.nozzleTemp > 0 || job.bedTemp > 0; }
+    // The setting holding the bed temperature for a plate ("Textured PEI Plate").
+    static QString bedTempKey(const QString &plateType);
     // OrcaSlicer's own words when it fails: result.json's error_string, or
     // the last line it printed that says what went wrong.
     static QString failureReason(const QByteArray &resultJson, const QByteArray &output);

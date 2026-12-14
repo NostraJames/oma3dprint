@@ -53,6 +53,12 @@ class Backend : public QObject {
     // `tunedKeys` the ones changed.
     Q_PROPERTY(QVariantMap tuned READ tuned NOTIFY settingsChanged)
     Q_PROPERTY(QStringList tunedKeys READ tunedKeys NOTIFY settingsChanged)
+    // The filament's temperatures in °C: what the next slice uses, the
+    // filament's own unless changed (for the bed, the chosen plate's), and
+    // whether either was changed. A filament change puts them back.
+    Q_PROPERTY(int nozzleTemp READ nozzleTemp WRITE setNozzleTemp NOTIFY settingsChanged)
+    Q_PROPERTY(int bedTemp READ bedTemp WRITE setBedTemp NOTIFY settingsChanged)
+    Q_PROPERTY(bool tempsTuned READ tempsTuned NOTIFY settingsChanged)
     // A model of more than one colour: its colours ("#rrggbb"), and the AMS
     // lite slot (0 to 3) each prints from. Empty for a model of one colour,
     // which prints from `slot`.
@@ -139,12 +145,19 @@ public:
     void setSupports(bool on);
     void setPlateType(int index);
     void setSlot(int slot);
+    int nozzleTemp() const;
+    int bedTemp() const;
+    bool tempsTuned() const { return m_nozzleTemp > 0 || m_bedTemp > 0; }
+    // A value the filament has anyway, or one out of range (nozzle 150 to
+    // 300, bed 0 to 100), puts the filament's back.
+    void setNozzleTemp(int degrees);
+    void setBedTemp(int degrees);
     QVariantMap tuned() const;
     QStringList tunedKeys() const { return m_tuned.keys(); }
     // Sets one; a value the preset has anyway, or one out of range, puts the
     // preset's back.
     Q_INVOKABLE void setTuned(const QString &key, const QString &value);
-    // Back to the preset's own for all of them.
+    // Back to the preset's own for all of them, the temperatures too.
     Q_INVOKABLE void resetTuned();
     // wall_loops, top_shell_layers, bottom_shell_layers (numbers), and
     // sparse_infill_pattern, brim_type, ironing_type, seam_position (one of
@@ -268,6 +281,12 @@ private:
     int m_plateType = 0;
     int m_slot = -1;
     QJsonObject m_tuned;
+    // 0 where the filament's own is used.
+    int m_nozzleTemp = 0, m_bedTemp = 0;
+    // What the filament preset has for a temperature setting, as a number.
+    int filamentTemp(const QString &key) const;
+    mutable QString m_filamentPresetName;
+    mutable QJsonObject m_filamentPreset;
     // The quality preset, read once per quality.
     QJsonObject qualityPreset() const;
     // What the quality preset has for a tunable setting.

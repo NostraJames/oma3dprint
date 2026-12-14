@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
 #include <QSaveFile>
@@ -130,6 +131,12 @@ void Backend::loadSettings() {
     m_supports = saved.value("supports").toBool(m_supports);
     m_plateType = qBound(0, int(plateTypes().indexOf(saved.value("plate").toString())), int(plateTypes().size()) - 1);
     m_slot = qBound(-1, saved.value("slot").toInt(m_slot), 3);
+    m_nozzleTemp = saved.value("nozzleTemp").toInt();
+    m_bedTemp = saved.value("bedTemp").toInt();
+    if (m_nozzleTemp < 150 || m_nozzleTemp > 300)
+        m_nozzleTemp = 0;
+    if (m_bedTemp < 1 || m_bedTemp > 100)
+        m_bedTemp = 0;
     m_tuned = {};
     const QJsonObject tuned = saved.value("tuned").toObject();
     for (auto it = tuned.begin(); it != tuned.end(); ++it)
@@ -151,7 +158,7 @@ void Backend::saveSettings() {
     writeJson(m_paths.config + "/settings.json",
               {{"quality", m_qualityName}, {"filament", m_filamentName}, {"infill", m_infill},
                {"supports", m_supports}, {"plate", plateTypes().value(m_plateType)}, {"slot", m_slot},
-               {"tuned", m_tuned}});
+               {"tuned", m_tuned}, {"nozzleTemp", m_nozzleTemp}, {"bedTemp", m_bedTemp}});
 }
 
 void Backend::settingChanged() {
@@ -193,6 +200,8 @@ void Backend::setFilament(int index) {
         return;
     m_filament = index;
     m_filamentName = names[index];
+    // The temperatures were chosen for the last filament.
+    m_nozzleTemp = m_bedTemp = 0;
     settingChanged();
 }
 
@@ -277,10 +286,46 @@ void Backend::setTuned(const QString &key, const QString &value) {
     settingChanged();
 }
 
+int Backend::filamentTemp(const QString &key) const {
+    if (m_filamentPresetName != m_filamentName) {
+        m_filamentPresetName = m_filamentName;
+        m_filamentPreset = m_slicer.engine().isValid() ? m_slicer.engine().resolvedPreset("filament", m_filamentName)
+                                                       : QJsonObject();
+    }
+    // A list with a value for each extruder.
+    return m_filamentPreset.value(key).toArray().at(0).toString().toInt();
+}
+
+int Backend::nozzleTemp() const {
+    return m_nozzleTemp > 0 ? m_nozzleTemp : filamentTemp("nozzle_temperature");
+}
+
+int Backend::bedTemp() const {
+    return m_bedTemp > 0 ? m_bedTemp : filamentTemp(Slicer::bedTempKey(plateTypes().value(m_plateType)));
+}
+
+void Backend::setNozzleTemp(int degrees) {
+    const int next = degrees >= 150 && degrees <= 300 && degrees != filamentTemp("nozzle_temperature") ? degrees : 0;
+    if (next == m_nozzleTemp)
+        return;
+    m_nozzleTemp = next;
+    settingChanged();
+}
+
+void Backend::setBedTemp(int degrees) {
+    const int own = filamentTemp(Slicer::bedTempKey(plateTypes().value(m_plateType)));
+    const int next = degrees >= 1 && degrees <= 100 && degrees != own ? degrees : 0;
+    if (next == m_bedTemp)
+        return;
+    m_bedTemp = next;
+    settingChanged();
+}
+
 void Backend::resetTuned() {
-    if (m_tuned.isEmpty())
+    if (m_tuned.isEmpty() && !tempsTuned())
         return;
     m_tuned = {};
+    m_nozzleTemp = m_bedTemp = 0;
     settingChanged();
 }
 
@@ -288,6 +333,8 @@ void Backend::setPlateType(int index) {
     if (index == m_plateType || index < 0 || index >= plateTypes().size())
         return;
     m_plateType = index;
+    // A bed temperature was chosen for the last plate.
+    m_bedTemp = 0;
     settingChanged();
 }
 
@@ -617,6 +664,8 @@ void Backend::sliceModel() {
     job.infill = m_infill;
     job.supports = m_supports;
     job.tuned = m_tuned;
+    job.nozzleTemp = m_nozzleTemp;
+    job.bedTemp = m_bedTemp;
     job.plateType = plateTypes().value(m_plateType);
     if (m_mesh.colors.size() > 1)
         job.parts = m_mesh.splitByColor();

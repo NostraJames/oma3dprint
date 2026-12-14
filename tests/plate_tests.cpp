@@ -420,6 +420,79 @@ private slots:
                  QString("error: object out of bed"));
     }
 
+    void setsTheFilamentsTemperatures() {
+        QTemporaryDir dir;
+        const Engine engine = fakeEngine(dir.path());
+        const QString filaments = dir.filePath("resources/profiles/BBL/filament/");
+        QVERIFY(write(filaments + "Bambu PLA Basic @BBL A1.json",
+                      R"({"name": "Bambu PLA Basic @BBL A1", "inherits": "fdm_pla",
+                          "textured_plate_temp": ["65"], "hot_plate_temp": ["55"]})"));
+        QVERIFY(write(filaments + "fdm_pla.json",
+                      R"({"name": "fdm_pla", "nozzle_temperature": ["220"], "cool_plate_temp": ["35"]})"));
+
+        // The file written: the filament's own, with only the temperatures over it.
+        SliceJob job;
+        job.plateType = "High Temp Plate";
+        job.nozzleTemp = 235;
+        job.bedTemp = 70;
+        const QJsonObject base = engine.resolvedPreset("filament", "Bambu PLA Basic @BBL A1");
+        const QJsonObject preset = Slicer::filamentPreset(base, job);
+        QVERIFY(!preset.contains("inherits"));
+        QCOMPARE(preset.value("nozzle_temperature").toArray().at(0).toString(), QString("235"));
+        QCOMPARE(preset.value("nozzle_temperature_initial_layer").toArray().at(0).toString(), QString("235"));
+        QCOMPARE(preset.value("hot_plate_temp").toArray().at(0).toString(), QString("70"));
+        QCOMPARE(preset.value("hot_plate_temp_initial_layer").toArray().at(0).toString(), QString("70"));
+        QCOMPARE(preset.value("textured_plate_temp").toArray().at(0).toString(), QString("65"));
+        QCOMPARE(preset.value("cool_plate_temp").toArray().at(0).toString(), QString("35"));
+        QCOMPARE(Slicer::bedTempKey("Textured PEI Plate"), QString("textured_plate_temp"));
+        QCOMPARE(Slicer::bedTempKey("Cool Plate"), QString("cool_plate_temp"));
+
+        // With none set, OrcaSlicer reads the filament as it ships.
+        SliceJob plain;
+        plain.filament = "Bambu PLA Basic @BBL A1";
+        QVERIFY(!Slicer::tunesFilament(plain));
+        QVERIFY(Slicer::tunesFilament(job));
+        const QString file = dir.filePath("work/filament.json");
+        job.filament = plain.filament;
+        const QStringList args = Slicer::arguments(engine, job, dir.filePath("work/process.json"), "data");
+        QCOMPARE(args.value(args.indexOf("--load-filaments") + 1), file);
+
+        // The window's side: the filament's own until changed, kept between runs,
+        // dropped by a change of filament, plate or the reset.
+        {
+            Backend backend(tempPaths(dir.path()));
+            backend.setEngine(engine);
+            QCOMPARE(backend.nozzleTemp(), 220);
+            QCOMPARE(backend.bedTemp(), 65);
+            QVERIFY(!backend.tempsTuned());
+            backend.setNozzleTemp(999);
+            backend.setBedTemp(220);
+            QVERIFY(!backend.tempsTuned());
+            backend.setNozzleTemp(240);
+            backend.setBedTemp(70);
+            QCOMPARE(backend.nozzleTemp(), 240);
+            QCOMPARE(backend.bedTemp(), 70);
+            backend.setNozzleTemp(220);
+            QCOMPARE(backend.nozzleTemp(), 220);
+            QVERIFY(backend.tempsTuned());
+            backend.setNozzleTemp(245);
+        }
+        Backend again(tempPaths(dir.path()));
+        again.setEngine(engine);
+        QCOMPARE(again.nozzleTemp(), 245);
+        QCOMPARE(again.bedTemp(), 70);
+        again.setPlateType(1);
+        QCOMPARE(again.bedTemp(), 55);
+        QCOMPARE(again.nozzleTemp(), 245);
+        again.setBedTemp(60);
+        again.resetTuned();
+        QVERIFY(!again.tempsTuned());
+        QCOMPARE(again.nozzleTemp(), 220);
+        again.setNozzleTemp(250);
+        again.setFilament(0);
+        QVERIFY(!again.tempsTuned());
+    }
+
     void asksThePrinterToPrintPlateOne() {
         QCOMPARE(PrintSender::cardName("/x/My bracket v2!.gcode.3mf"), QString("My bracket v2_.gcode.3mf"));
         QCOMPARE(PrintSender::cardName("/x/.gcode.3mf"), QString("plate.gcode.3mf"));

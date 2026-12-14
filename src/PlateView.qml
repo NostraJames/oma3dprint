@@ -987,6 +987,30 @@ Item {
                 font.bold: true
             }
 
+            Label { text: qsTr("Nozzle") }
+            SpinBox {
+                objectName: "nozzleBox"
+                Layout.preferredHeight: win.px(52)
+                from: 150; to: 300; stepSize: 5
+                value: backend.nozzleTemp
+                textFromValue: (v) => v + " °C"
+                valueFromText: (t) => parseInt(t)
+                onValueModified: backend.nozzleTemp = value
+                Material.roundedScale: theme.radius
+            }
+
+            Label { text: qsTr("Bed") }
+            SpinBox {
+                objectName: "bedBox"
+                Layout.preferredHeight: win.px(52)
+                from: 0; to: 100; stepSize: 5
+                value: backend.bedTemp
+                textFromValue: (v) => v + " °C"
+                valueFromText: (t) => parseInt(t)
+                onValueModified: backend.bedTemp = value
+                Material.roundedScale: theme.radius
+            }
+
             Label { text: qsTr("Walls") }
             TunedCount { objectName: "wallsBox"; key: "wall_loops"; from: 1; to: 10 }
 
@@ -1035,7 +1059,7 @@ Item {
                 Layout.topMargin: win.px(6)
                 Button {
                     objectName: "resetTuned"
-                    visible: backend.tunedKeys.length > 0
+                    visible: backend.tunedKeys.length > 0 || backend.tempsTuned
                     text: qsTr("Back to the preset")
                     flat: true
                     Material.roundedScale: theme.radius
