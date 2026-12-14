@@ -56,6 +56,8 @@ class Backend : public QObject {
     // The filament's temperatures in °C: what the next slice uses, the
     // filament's own unless changed (for the bed, the chosen plate's), and
     // whether either was changed. A filament change puts them back.
+    // How many of the model go on the plate (1 to 20).
+    Q_PROPERTY(int copies READ copies WRITE setCopies NOTIFY settingsChanged)
     Q_PROPERTY(int nozzleTemp READ nozzleTemp WRITE setNozzleTemp NOTIFY settingsChanged)
     Q_PROPERTY(int bedTemp READ bedTemp WRITE setBedTemp NOTIFY settingsChanged)
     Q_PROPERTY(bool tempsTuned READ tempsTuned NOTIFY settingsChanged)
@@ -145,6 +147,8 @@ public:
     void setSupports(bool on);
     void setPlateType(int index);
     void setSlot(int slot);
+    int copies() const { return m_copies; }
+    void setCopies(int count);
     int nozzleTemp() const;
     int bedTemp() const;
     bool tempsTuned() const { return m_nozzleTemp > 0 || m_bedTemp > 0; }
@@ -282,6 +286,7 @@ private:
     QJsonObject m_tuned;
     // 0 where the filament's own is used.
     int m_nozzleTemp = 0, m_bedTemp = 0;
+    int m_copies = 1;
     // What the filament preset has for a temperature setting, as a number.
     int filamentTemp(const QString &key) const;
     mutable QString m_filamentPresetName;

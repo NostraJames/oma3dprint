@@ -493,6 +493,27 @@ private slots:
         QVERIFY(!again.tempsTuned());
     }
 
+    void clonesTheModelForCopies() {
+        QTemporaryDir dir;
+        const Engine engine = fakeEngine(dir.path());
+        SliceJob job;
+        QVERIFY(!Slicer::arguments(engine, job, dir.filePath("w/process.json"), "data").contains("--clone-objects"));
+        job.copies = 4;
+        const QStringList args = Slicer::arguments(engine, job, dir.filePath("w/process.json"), "data");
+        QCOMPARE(args.value(args.indexOf("--clone-objects") + 1), QString("4"));
+        {
+            Backend backend(tempPaths(dir.path()));
+            QCOMPARE(backend.copies(), 1);
+            backend.setCopies(99);
+            QCOMPARE(backend.copies(), 20);
+            backend.setCopies(0);
+            QCOMPARE(backend.copies(), 1);
+            backend.setCopies(4);
+        }
+        Backend again(tempPaths(dir.path()));
+        QCOMPARE(again.copies(), 4);
+    }
+
     void asksThePrinterToPrintPlateOne() {
         QCOMPARE(PrintSender::cardName("/x/My bracket v2!.gcode.3mf"), QString("My bracket v2_.gcode.3mf"));
         QCOMPARE(PrintSender::cardName("/x/.gcode.3mf"), QString("plate.gcode.3mf"));
