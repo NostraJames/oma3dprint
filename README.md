@@ -19,6 +19,10 @@ in one app with two views. **Tab** flips between them.
 - **Watch it print.** Once the printer has started your job, the window flips
   to the printer view: the model turning in 3D, filled in as it prints, with
   the nozzle and bed temperatures, progress, and time left.
+- **A watchdog and the camera.** It watches for a failed print, a stall, a
+  cold nozzle or spaghetti, and can pause the print for you. Pause, stop, the
+  chamber light and the camera are a key away, and a phone on your Tailscale
+  network can look at the camera.
 - **Clean hand-off.** A sent model moves to `~/Prints/printed`, and the plate
   waits for the next one. A model that arrives mid-print waits on the plate,
   with a note in the printer view.
@@ -182,8 +186,15 @@ on the printer view.
 | Key | What it does |
 | --- | --- |
 | **Space** | Pause or resume the turning |
-| **S** | Printer settings |
+| **P** | Pause or resume the print on the printer |
 | **K** | Stop the print (asks first) |
+| **C** | Show or hide the printer's camera |
+| **L** | Turn the chamber light on or off |
+| **W** | Turn the watchdog on or off |
+| **U** | Copy the link for looking at the camera from your phone |
+| **D** | Dismiss an alert |
+| **T** | Raise a test alert, to see one |
+| **S** | Printer settings |
 | **Esc** | Back to the plate (it never stops a print) |
 
 Like the plate, the printer view fits the window: in a big one the model sits
@@ -193,10 +204,73 @@ readouts stack down the left with the model beside them.
 `oma3dprint --demo` opens the printer view on a made-up print, to see it
 without a printer.
 
+### The watchdog (experimental)
+
+While a print runs, Oma3dprint watches for signs it has gone wrong. An amber
+bar means "keep an eye on this"; a red bar, and a desktop notification with the
+last camera picture, means "go and look". The bar has **Pause** or **Resume**,
+**Stop print** (it asks before stopping the job for good) and **Dismiss**.
+
+While the printer is still getting ready (heating, levelling, before the first
+layer) the watchdog stays quiet about temperatures, stalls and the picture, as
+those are expected then. Instead it looks at the plate: after a print has got
+past its first layer it keeps that camera picture as "the empty plate", and if
+the next print's preparation shows something still sitting on the plate, you
+get a **plate may not be cleared** alert (no auto-pause). It needs the chamber
+light on, and learns the empty plate from your first print with the watchdog on.
+
+A small chip at the bottom right always shows **Watchdog on** (green dot) or
+**off** (red dot and outline) and, with its own dot, **Light on** (yellow) or
+**off** (grey). The picture check needs the light on. Each
+watchdog key (<kbd>P</kbd>, <kbd>K</kbd>, <kbd>C</kbd>, <kbd>L</kbd>,
+<kbd>W</kbd>, <kbd>D</kbd>) shows a short message, such as "Pause sent" or
+"Not possible right now" when there is nothing to pause. <kbd>T</kbd> fires a
+test alert so you can see the bar and the notification.
+
+### Looking from your phone (remote view)
+
+If this computer is on [Tailscale](https://tailscale.com), Oma3dprint also
+serves a small **view-only** web page with the camera picture, progress,
+temperatures and the watchdog's state, in your Omarchy theme's colours. Open it
+on any device signed in to the same tailnet. The link is in every alert
+notification, and <kbd>U</kbd> copies it.
+
+- It listens **only on the Tailscale address** (never the LAN or the internet),
+  on port 8765 (`OMA3DPRINT_REMOTE_PORT` changes it), and every request needs the
+  random token in the link, kept in `~/.config/oma3dprint/remote.json` (readable
+  by you only; delete the file to get a new link).
+- It can only look: no pause, stop or light. The camera streams only while
+  someone has the page open or a print is being watched.
+- It works while Oma3dprint runs and the computer is awake. With `ufw`, allow it:
+  `sudo ufw allow in on tailscale0 to any port 8765 proto tcp`.
+- `OMA3DPRINT_NO_REMOTE=1` turns it off.
+
+What it checks, all on your computer:
+
+- the printer says the print failed, or reports an error code or a warning;
+- no progress (layer or percent) for 15 minutes (amber) or 30 (red);
+- the nozzle stuck well below its target temperature for a minute;
+- **the camera picture changing far more than a growing print explains**,
+  which is what spaghetti or a part knocked off the plate looks like. This is a
+  simple comparison, not a trained model, so it can miss things and can be
+  wrong; it needs the chamber light **on** (with it off the picture is black
+  and the camera panel says so, press <kbd>L</kbd>). Treat it as a second pair
+  of eyes, not a guarantee.
+
+**Auto-pause:** a red alert for an error code, a cold nozzle or a big picture
+change pauses the print by itself (resume with <kbd>P</kbd>). Stalls, warnings
+and "failed" only alert. Set `OMA3DPRINT_NO_AUTOPAUSE=1` to turn it off.
+
+The camera panel (<kbd>C</kbd>) shows the printer's own camera and the current
+picture-change number, which helps you judge how far to trust it. Press
+<kbd>T</kbd> to see what an alert looks like. Pause, resume, stop and the
+light only ever act on the connected printer's current job, never in `--demo`.
+
 ## Privacy and security
 
-- **Local only.** Oma3dprint talks to your printer on your own network and to
-  nothing else: no cloud, no accounts, no analytics.
+- **Local only.** Oma3dprint talks to your printer on your own network (its
+  reports over MQTT, its camera on port 6000) and to nothing else: no cloud,
+  no accounts, no analytics.
 - **Your access code** is the printer's password. It's kept in
   `~/.config/oma3dprint/printer.json`, readable only by you, and handed to
   `curl` through a pipe, never on the command line where other programs could

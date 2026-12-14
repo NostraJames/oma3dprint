@@ -57,6 +57,42 @@ Item {
     Shortcut { sequences: ["+", "="]; enabled: win.keysFree; onActivated: win.zoomBy(1.15) }
     Shortcut { sequence: "-"; enabled: win.keysFree; onActivated: win.zoomBy(1 / 1.15) }
     Shortcut { sequence: "0"; enabled: win.keysFree; onActivated: { win.zoom = 1; win.tilt = 24 } }
+    // Every watchdog key answers on screen with a short message, so you can tell it was pressed.
+    property string toast: ""
+    function say(text) { toast = text; toastTimer.restart() }
+    Timer { id: toastTimer; interval: 2400; onTriggered: win.toast = "" }
+    Shortcut {
+        sequence: "P"; enabled: win.keysFree
+        onActivated: {
+            const resume = monitor.state === "PAUSE"
+            const ok = resume ? monitor.resumePrint() : monitor.pausePrint()
+            win.say(ok ? (resume ? qsTr("Resume sent") : qsTr("Pause sent")) : qsTr("Not possible right now"))
+        }
+    }
+    Shortcut {
+        sequence: "C"; enabled: win.keysFree
+        onActivated: { monitor.cameraVisible = !monitor.cameraVisible; win.say(monitor.cameraVisible ? qsTr("Camera panel shown") : qsTr("Camera panel hidden")) }
+    }
+    Shortcut {
+        sequence: "L"; enabled: win.keysFree
+        onActivated: win.say(monitor.toggleChamberLight() ? qsTr("Chamber light toggled") : qsTr("Not possible right now"))
+    }
+    Shortcut {
+        sequence: "W"; enabled: win.keysFree
+        onActivated: { monitor.watching = !monitor.watching; win.say(monitor.watching ? qsTr("Watchdog on") : qsTr("Watchdog off")) }
+    }
+    Shortcut { sequence: "D"; enabled: win.keysFree; onActivated: { monitor.dismissAlert(); win.say(qsTr("Alert dismissed")) } }
+    Shortcut { sequence: "T"; enabled: win.keysFree; onActivated: monitor.testAlert() }
+    Shortcut {
+        sequence: "U"; enabled: win.keysFree
+        onActivated: win.say(monitor.copyRemoteLink() ? qsTr("Remote link copied") : qsTr("Remote view is off"))
+    }
+
+
+    readonly property bool alerting: monitor.watchLevel !== "ok"
+    // Room kept at the top for a note the window shows there (a model waiting on the plate).
+    property real topInset: 0
+
 
     // With no printer yet, it asks for one as soon as this view shows.
     Component.onCompleted: if (visible && monitor.connection === "setup") settings.open()
@@ -668,6 +704,184 @@ Item {
         }
     }
 
+    // The watchdog's word: amber for something that may pass, red for
+    // something to act on, with what can be done about it.
+    Rectangle {
+        id: watchBanner
+        objectName: "watchBanner"
+        visible: win.alerting
+        z: 20
+        anchors.top: parent.top
+        anchors.topMargin: win.px(10) + win.topInset
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width - win.px(24), win.px(820))
+        height: bannerRow.implicitHeight + win.px(16)
+        radius: theme.radius
+        color: Qt.tint(theme.background, Qt.alpha(monitor.watchLevel === "alert" ? win.warning : (theme.colors.yellow || "#e5c07b"), 0.22))
+        border.color: monitor.watchLevel === "alert" ? win.warning : (theme.colors.yellow || "#e5c07b")
+        border.width: 1
+
+        RowLayout {
+            id: bannerRow
+            anchors.fill: parent
+            anchors.margins: win.px(8)
+            spacing: win.px(10)
+            Label {
+                objectName: "watchText"
+                Layout.fillWidth: true
+                text: (monitor.watchLevel === "alert" ? "⚠  " : "")
+                      + monitor.watchText(monitor.watchReason, monitor.watchDetail)
+                wrapMode: Text.Wrap
+                font.bold: true
+                font.pixelSize: win.px(15)
+            }
+            Button {
+                objectName: "pauseButton"
+                visible: monitor.state === "RUNNING" || monitor.state === "PAUSE"
+                enabled: monitor.connection === "online"
+                text: monitor.state === "PAUSE" ? qsTr("Resume") : qsTr("Pause")
+                Material.roundedScale: theme.radius
+                onClicked: monitor.state === "PAUSE" ? monitor.resumePrint() : monitor.pausePrint()
+            }
+            Button {
+                objectName: "abortButton"
+                visible: win.stoppable
+                text: qsTr("Stop print")
+                Material.foreground: win.warning
+                Material.roundedScale: theme.radius
+                onClicked: stopConfirm.open()
+            }
+            Button {
+                objectName: "dismissButton"
+                visible: monitor.watchLevel === "alert"
+                text: qsTr("Dismiss")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: monitor.dismissAlert()
+            }
+        }
+    }
+
+    // Always on screen: is the watchdog watching, and is the chamber light on (the picture check needs it).
+    Rectangle {
+        id: watchChip
+        objectName: "watchChip"
+        z: 14
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: win.px(28)
+        anchors.bottomMargin: win.px(120)
+        width: chipRow.implicitWidth + win.px(20)
+        height: chipRow.implicitHeight + win.px(12)
+        radius: theme.radius
+        color: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.06))
+        border.color: monitor.watching ? (theme.colors.green || "#98c379") : win.warning
+        border.width: 1
+        Row {
+            id: chipRow
+            anchors.centerIn: parent
+            spacing: win.px(16)
+            // Watchdog: green while it watches, red when it is off.
+            Row {
+                spacing: win.px(7)
+                Rectangle {
+                    objectName: "watchDot"
+                    width: win.px(9); height: width; radius: width / 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: monitor.watching ? (theme.colors.green || "#98c379") : win.warning
+                }
+                Label {
+                    objectName: "watchChipText"
+                    font.pixelSize: win.px(12)
+                    color: monitor.watching ? theme.foreground : win.dim
+                    text: monitor.watching ? qsTr("Watchdog on") : qsTr("Watchdog off")
+                }
+            }
+            // Chamber light: yellow when on, grey when off.
+            Row {
+                spacing: win.px(7)
+                Rectangle {
+                    objectName: "lightDot"
+                    width: win.px(9); height: width; radius: width / 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: monitor.chamberLight ? (theme.colors.yellow || "#e5c07b") : win.faint
+                    border.width: monitor.chamberLight ? 0 : 1
+                    border.color: win.dim
+                }
+                Label {
+                    objectName: "lightChipText"
+                    font.pixelSize: win.px(12)
+                    color: monitor.chamberLight ? theme.foreground : win.dim
+                    text: monitor.chamberLight ? qsTr("Light on") : qsTr("Light off")
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: toastBox
+        objectName: "toast"
+        visible: win.toast !== ""
+        z: 30
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: win.px(150)
+        width: toastLabel.implicitWidth + win.px(32)
+        height: toastLabel.implicitHeight + win.px(18)
+        radius: theme.radius
+        color: theme.background
+        border.color: win.dim
+        Label {
+            id: toastLabel
+            anchors.centerIn: parent
+            font.bold: true
+            font.pixelSize: win.px(15)
+            text: win.toast
+        }
+    }
+
+    // The A1's camera, on request, with what the watchdog makes of it.
+    Rectangle {
+        id: cameraPanel
+        objectName: "cameraPanel"
+        visible: monitor.cameraVisible
+        z: 15
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.margins: win.px(28)
+        anchors.bottomMargin: win.px(120)
+        width: win.px(320)
+        height: win.px(224)
+        color: "black"
+        border.color: win.faint
+        Image {
+            anchors.fill: parent
+            anchors.bottomMargin: win.px(22)
+            fillMode: Image.PreserveAspectFit
+            cache: false
+            source: monitor.cameraSerial > 0 ? "image://camera/f" + monitor.cameraSerial : ""
+        }
+        Label {
+            anchors.centerIn: parent
+            visible: !monitor.cameraLive || monitor.cameraDark
+            width: parent.width - win.px(24)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            color: win.dim
+            text: !monitor.cameraLive ? qsTr("Waiting for the camera") : qsTr("Chamber light is off: press L")
+        }
+        Label {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: win.px(4)
+            color: win.dim
+            font.pixelSize: win.px(11)
+            text: (monitor.watching ? qsTr("Watchdog on") : qsTr("Watchdog off"))
+                  + "  ·  " + qsTr("Picture change %1%").arg(win.number(monitor.sceneChange * 100))
+        }
+    }
+
     // A stopped print can't be resumed, so it's asked once.
     Popup {
         id: stopConfirm
@@ -758,7 +972,14 @@ Item {
                     { keys: qsTr("Drag"), action: qsTr("Turn the model") },
                     { keys: "+  −", action: qsTr("Zoom in or out") },
                     { keys: "0", action: qsTr("Reset the view") },
+                    { keys: "P", action: qsTr("Pause or resume the print") },
                     { keys: "K", action: qsTr("Stop the print") },
+                    { keys: "C", action: qsTr("Show or hide the camera") },
+                    { keys: "L", action: qsTr("Turn the chamber light on or off") },
+                    { keys: "W", action: qsTr("Turn the watchdog on or off") },
+                    { keys: "U", action: qsTr("Copy the link for looking at the camera from your phone") },
+                    { keys: "D", action: qsTr("Dismiss an alert") },
+                    { keys: "T", action: qsTr("Try an alert") },
                     { keys: "S", action: qsTr("Printer settings") },
                     { keys: "Tab", action: qsTr("Slice and send a model") },
                     { keys: "Esc", action: qsTr("Back to the plate") },

@@ -31,7 +31,7 @@ foreach(suite plate_tests monitor_tests)
   add_executable(${suite} tests/${suite}.cpp src/resources.qrc)
   target_link_libraries(${suite} PRIVATE oma3dprint_core Qt6::Test)
   add_test(NAME ${suite} COMMAND ${suite})
-  set_tests_properties(${suite} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+  set_tests_properties(${suite} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;OMA3DPRINT_NO_NOTIFY=1")
 endforeach()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher

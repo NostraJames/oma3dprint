@@ -14,6 +14,7 @@
 #include "backend.h"
 #include "monitor.h"
 #include "printerlink.h"
+#include "remoteview.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -53,12 +54,18 @@ int main(int argc, char *argv[]) {
     else
         monitor.start();
 
+    // Look at the camera from another device on the tailnet (not in the demo).
+    RemoteView remote(&monitor, &theme);
+    if (!arguments.contains("--demo"))
+        remote.start();
+
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("monitor", &monitor);
+    engine.addImageProvider("camera", monitor.makeCameraProvider());
     engine.rootContext()->setContextProperty("startOnPrinter", arguments.contains("--demo"));
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())

@@ -6,10 +6,12 @@
 #include <QTimer>
 #include <QVariantList>
 
+#include "camerastream.h"
 #include "linegeometry.h"
 #include "modelfetcher.h"
 #include "mqttclient.h"
 #include "toolpath.h"
+#include "watchdog.h"
 
 // One printer, watched: its reports over MQTT become the properties the HUD
 // shows, and the file it prints becomes the model that turns in the window.
@@ -64,6 +66,24 @@ class Monitor : public QObject {
     // ("PLA", "PETG", ...) and name ("PLA Basic", when it read the spool's tag).
     Q_PROPERTY(QVariantList spools READ spools NOTIFY spoolsChanged)
 
+    // The watchdog: "ok", "watch" or "alert", why, and a number for the why
+    // (minutes stalled, an error code, percent of the picture changed).
+    Q_PROPERTY(QString watchLevel READ watchLevel NOTIFY watchChanged)
+    Q_PROPERTY(QString watchReason READ watchReason NOTIFY watchChanged)
+    Q_PROPERTY(int watchDetail READ watchDetail NOTIFY watchChanged)
+    Q_PROPERTY(bool watching READ watching WRITE setWatching NOTIFY watchChanged)
+    Q_PROPERTY(double sceneChange READ sceneChange NOTIFY sceneChanged)
+    // The camera: whether pictures are arriving, whether the user wants to see
+    // them, and a counter that changes with each so the picture reloads.
+    Q_PROPERTY(bool cameraLive READ cameraLive NOTIFY cameraChanged)
+    Q_PROPERTY(bool cameraVisible READ cameraVisible WRITE setCameraVisible NOTIFY cameraChanged)
+    Q_PROPERTY(int cameraSerial READ cameraSerial NOTIFY cameraChanged)
+    // Whether the camera can see anything: false when the chamber light is off.
+    Q_PROPERTY(bool cameraDark READ cameraDark NOTIFY cameraChanged)
+    Q_PROPERTY(bool chamberLight READ chamberLight NOTIFY statusChanged)
+    // The link for looking at the camera from another device on the tailnet, or empty while remote view is off.
+    Q_PROPERTY(QString remoteUrl READ remoteUrl NOTIFY remoteChanged)
+
 public:
     explicit Monitor(const QString &configPath = {}, QObject *parent = nullptr);
 
@@ -108,6 +128,45 @@ public:
     // material a spool reports ("PLA"). An unknown material matches anything.
     Q_INVOKABLE static bool materialMatches(const QString &trayType, const QString &preset);
 
+    QString watchLevel() const { return m_watchdog.level(); }
+    QString watchReason() const { return m_watchdog.reason(); }
+    int watchDetail() const { return m_watchdog.detail(); }
+    bool watching() const { return m_watching; }
+    void setWatching(bool on);
+    double sceneChange() const { return m_watchdog.sceneChange(); }
+    bool cameraLive() const { return m_camera.live(); }
+    bool cameraVisible() const { return m_cameraVisible; }
+    void setCameraVisible(bool on);
+    int cameraSerial() const { return m_cameraSerial; }
+    bool cameraDark() const { return m_cameraDark; }
+    bool chamberLight() const;
+    // The latest camera picture (null before the first), and how old it is in ms (-1 if none).
+    QImage latestFrame() const { return m_frames.get(); }
+    qint64 frameAgeMs() const { return m_frameAt.isValid() ? m_frameAt.elapsed() : -1; }
+    // Takes in one picture from the camera (also how tests feed one).
+    void takeFrame(const QImage &image);
+    // Someone is looking through the remote view: keep the camera streaming for the next 20 seconds.
+    void remoteSeen();
+    QString remoteUrl() const { return m_remoteUrl; }
+    void setRemoteUrl(const QString &url);
+    // Puts the remote link on the clipboard; false while remote view is off.
+    Q_INVOKABLE bool copyRemoteLink();
+    // The provider QML asks for pictures; the caller (the QML engine) owns it.
+    QQuickImageProvider *makeCameraProvider() const { return m_frames.makeProvider(); }
+
+    // What the user can ask of the running print. Each does nothing, and
+    // returns false, unless the printer is connected and the print is in the
+    // state that command makes sense for. Never in the demo. (Stopping a
+    // print for good is stopPrint() above, which the view asks about first.)
+    Q_INVOKABLE bool pausePrint();
+    Q_INVOKABLE bool resumePrint();
+    Q_INVOKABLE bool toggleChamberLight();
+    Q_INVOKABLE void dismissAlert();
+    // Raises an alert by hand, to see one.
+    Q_INVOKABLE void testAlert();
+    // The watchdog's reason in words.
+    Q_INVOKABLE QString watchText(const QString &reason, int detail) const;
+
     // Connects to the printer saved in the config, if there is one.
     void start();
     // Saves the printer and connects to it.
@@ -129,8 +188,15 @@ signals:
     void modelChanged();
     void fillChanged();
     void spoolsChanged();
+    void watchChanged();
+    void sceneChanged();
+    void cameraChanged();
+    void remoteChanged();
 
 private:
+    bool sendCommand(const QByteArray &json);
+    void updateCamera();
+    void notifyAlert(const QString &reason, int detail);
     double number(const char *key) const;
     void setConnection(const QString &connection, const QString &error = {});
     void setModel(const QString &model);
@@ -174,6 +240,17 @@ private:
     Toolpath m_path;
     LineGeometry m_toolpath;
     LineGeometry m_grid;
+
+    CameraStream m_camera;
+    CameraFrames m_frames;
+    Watchdog m_watchdog;
+    QTimer m_watchTick;
+    QElapsedTimer m_clock;
+    int m_cameraSerial = 0;
+    QElapsedTimer m_frameAt;
+    QTimer m_remoteHold;
+    QString m_remoteUrl;
+    bool m_watching = true, m_cameraVisible = false, m_cameraDark = false;
 
     QTimer m_demo;
     QElapsedTimer m_demoClock;

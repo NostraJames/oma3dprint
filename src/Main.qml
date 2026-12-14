@@ -50,6 +50,7 @@ ApplicationWindow {
         objectName: "printerView"
         anchors.fill: parent
         visible: app.view === "printer"
+        topInset: app.modelWaiting ? Math.round(50 * app.ui) : 0
     }
 
     Shortcut {

@@ -11,9 +11,14 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QPainter>
+#include <QTcpSocket>
 #include <QtTest>
 
 #include "backend.h"
+#include "camerastream.h"
+#include "remoteview.h"
+#include "watchdog.h"
 #include "monitor.h"
 #include "modelfetcher.h"
 #include "mqttclient.h"
@@ -571,6 +576,472 @@ private slots:
         QVERIFY(!monitor.canStop());
         monitor.stopPrint();
         QCOMPARE(monitor.stopping(), QString());
+    }
+
+    void remoteViewServesOnlyWithTheToken() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Monitor backend(dir.filePath("printer.json"));
+        RemoteView remote(&backend, &theme, dir.filePath("remote.json"));
+        QVERIFY(remote.listenOn(QHostAddress::LocalHost, 0));
+        QCOMPARE(backend.remoteUrl(), remote.url());
+        QVERIFY(remote.url().startsWith("http://127.0.0.1:"));
+        QVERIFY(remote.token().size() >= 32);
+
+        // The token is kept (for the owner only) and survives a restart.
+        QCOMPARE(QFileInfo(dir.filePath("remote.json")).permissions() & (QFile::ReadGroup | QFile::ReadOther),
+                 QFileDevice::Permissions());
+        Monitor other(dir.filePath("printer2.json"));
+        RemoteView again(&other, &theme, dir.filePath("remote.json"));
+        QCOMPARE(again.token(), remote.token());
+
+        const QByteArray t = remote.token().toLatin1();
+        auto get = [&](const QByteArray &target, const QByteArray &method = "GET") {
+            return remote.respond(method + " " + target + " HTTP/1.1\r\nHost: x");
+        };
+        // No token, a wrong token, or a wrong path all look the same.
+        QVERIFY(get("/").startsWith("HTTP/1.1 404"));
+        QVERIFY(get("/?t=nope").startsWith("HTTP/1.1 404"));
+        QVERIFY(get("/status.json").startsWith("HTTP/1.1 404"));
+        QVERIFY(get("/frame.jpg?t=" + t.left(t.size() - 1)).startsWith("HTTP/1.1 404"));
+        QVERIFY(get("/?t=" + t + "x").startsWith("HTTP/1.1 404"));
+        QVERIFY(get("/elsewhere?t=" + t).startsWith("HTTP/1.1 404"));
+        QVERIFY(get("/?t=" + t, "POST").startsWith("HTTP/1.1 405"));
+        QVERIFY(remote.respond("garbage").startsWith("HTTP/1.1 400"));
+
+        const QByteArray page = get("/?t=" + t);
+        QVERIFY(page.startsWith("HTTP/1.1 200"));
+        QVERIFY(page.contains("Content-Type: text/html"));
+        QVERIFY(page.contains("Referrer-Policy: no-referrer"));
+        QVERIFY(page.contains("View only"));
+        QVERIFY(!page.contains(t));                       // the token never appears in the page itself
+        QVERIFY(page.contains("--accent:" + theme.accent().name().toLatin1()));   // in the theme's colours
+
+        const QByteArray status = get("/status.json?t=" + t);
+        QVERIFY(status.startsWith("HTTP/1.1 200"));
+        const QJsonObject json = QJsonDocument::fromJson(status.mid(status.indexOf("\r\n\r\n") + 4)).object();
+        QCOMPARE(json.value("watching").toBool(), true);
+        QCOMPARE(json.value("light").toBool(), false);
+        QCOMPARE(json.value("level").toString(), QString("ok"));
+        QCOMPARE(json.value("frameAge").toInt(), -1);
+        backend.setWatching(false);
+        const QByteArray off = get("/status.json?t=" + t);
+        QVERIFY(off.contains("\"watching\":false"));
+        // No picture yet is a plain 404; then the latest picture comes as a JPEG no wider than 960 px.
+        QVERIFY(get("/frame.jpg?t=" + t).startsWith("HTTP/1.1 404"));
+        QImage shot(1280, 720, QImage::Format_RGB32);
+        shot.fill(QColor("#336699"));
+        backend.takeFrame(shot);
+        const QByteArray jpg = get("/frame.jpg?t=" + t);
+        QVERIFY(jpg.startsWith("HTTP/1.1 200"));
+        QVERIFY(jpg.contains("Content-Type: image/jpeg"));
+        const QImage back = QImage::fromData(jpg.mid(jpg.indexOf("\r\n\r\n") + 4), "JPG");
+        QCOMPARE(back.width(), 960);
+        QVERIFY(qAbs(back.pixelColor(10, 10).blue() - 0x99) < 12);
+        QVERIFY(backend.frameAgeMs() >= 0);
+        QVERIFY(get("/status.json?t=" + t).contains("\"frameAge\":0"));
+        QVERIFY(RemoteView::tokensEqual("abc", "abc"));
+        QVERIFY(!RemoteView::tokensEqual("abc", "abd"));
+        QVERIFY(!RemoteView::tokensEqual("abc", "ab"));
+        QVERIFY(!RemoteView::tokensEqual("", "x"));
+    }
+
+    void remoteViewAnswersOverTheNetwork() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Monitor backend(dir.filePath("printer.json"));
+        RemoteView remote(&backend, &theme, dir.filePath("remote.json"));
+        QVERIFY(remote.listenOn(QHostAddress::LocalHost, 0));
+        QTcpSocket socket;
+        QByteArray reply;
+        connect(&socket, &QTcpSocket::readyRead, this, [&] { reply += socket.readAll(); });
+        socket.connectToHost(QHostAddress::LocalHost, remote.port());
+        QTRY_COMPARE(socket.state(), QAbstractSocket::ConnectedState);
+        socket.write("GET /status.json?t=" + remote.token().toLatin1() + " HTTP/1.1\r\nHost: x\r\n\r\n");
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);      // it answers, then closes
+        reply += socket.readAll();
+        QVERIFY2(reply.startsWith("HTTP/1.1 200"), reply.constData());
+        QVERIFY(reply.contains("\"state\""));
+        // Asking for the picture keeps the camera streaming for a while (needs a connected printer to start it).
+        QVERIFY(backend.frameAgeMs() < 0);
+    }
+
+    void cameraFramesParse() {
+        // 80 bytes to log in: the user and the code, each padded to 32.
+        const QByteArray auth = CameraStream::authPacket("12345678");
+        QCOMPARE(auth.size(), 80);
+        QCOMPARE(auth.mid(16, 4), QByteArray("bblp"));
+        QCOMPARE(auth.mid(48, 8), QByteArray("12345678"));
+        QCOMPARE(quint8(auth[0]), quint8(0x40));
+
+        // A picture behind its header, arriving in pieces, then two at once.
+        const QByteArray jpeg = QByteArray("\xff\xd8") + QByteArray(100, 'x') + QByteArray("\xff\xd9");
+        QByteArray header(16, '\0');
+        header[0] = char(jpeg.size());
+        const QByteArray whole = header + jpeg;
+        QByteArray buffer = whole.left(50), out;
+        bool bad = true;
+        QVERIFY(!CameraStream::takeFrame(buffer, &out, &bad));
+        QVERIFY(!bad);
+        buffer += whole.mid(50) + whole;
+        QVERIFY(CameraStream::takeFrame(buffer, &out, &bad));
+        QCOMPARE(out, jpeg);
+        QVERIFY(CameraStream::takeFrame(buffer, &out, &bad));
+        QVERIFY(buffer.isEmpty());
+
+        // Something that isn't a stream is refused, not waited on.
+        QByteArray junk(40, 'z');
+        QVERIFY(!CameraStream::takeFrame(junk, &out, &bad));
+        QVERIFY(bad);
+        QByteArray notJpeg = header + QByteArray(jpeg.size(), 'q');
+        QVERIFY(!CameraStream::takeFrame(notJpeg, &out, &bad));
+        QVERIFY(bad);
+    }
+
+    static QJsonObject runningReport(int layer, int percent) {
+        return {{"gcode_state", "RUNNING"}, {"layer_num", layer}, {"mc_percent", percent}, {"stg_cur", 0},
+                {"nozzle_temper", 220.0}, {"nozzle_target_temper", 220.0}, {"print_error", 0}};
+    }
+
+    void watchdogWatchesThePrintersWord() {
+        Watchdog dog;
+        QSignalSpy alerts(&dog, &Watchdog::alerted);
+        qint64 now = 0;
+        dog.onStatus(runningReport(1, 1), now);
+        QCOMPARE(dog.level(), QString("ok"));
+
+        // A fault code is an alert at once, and only once.
+        auto faulty = runningReport(1, 1);
+        faulty.insert("print_error", 0x0500C011);
+        dog.onStatus(faulty, now += 1000);
+        QCOMPARE(dog.level(), QString("alert"));
+        QCOMPARE(dog.reason(), QString("error"));
+        dog.onStatus(faulty, now += 1000);
+        QCOMPARE(alerts.size(), 1);
+
+        // Dismissed, it stays quiet for a while, then may speak again.
+        dog.dismiss(now);
+        QCOMPARE(dog.level(), QString("ok"));
+        auto again = runningReport(1, 1);
+        again.insert("print_error", 0x0500C012);
+        dog.onStatus(runningReport(1, 1), now += 1000);
+        dog.onStatus(again, now += 1000);
+        QCOMPARE(dog.level(), QString("alert"));
+
+        // The printer giving up is an alert, and finishing clears everything.
+        dog.reset();
+        dog.onStatus(runningReport(5, 5), now += 1000);
+        dog.onStatus({{"gcode_state", "FAILED"}}, now += 1000);
+        QCOMPARE(dog.reason(), QString("failed"));
+        dog.onStatus({{"gcode_state", "FINISH"}}, now += 1000);
+        QCOMPARE(dog.level(), QString("ok"));
+
+        // A report that has been FAILED since before we looked is old news.
+        Watchdog fresh;
+        fresh.onStatus({{"gcode_state", "FAILED"}}, 0);
+        QCOMPARE(fresh.level(), QString("ok"));
+    }
+
+    void watchdogNoticesStallsAndColdNozzles() {
+        Watchdog dog;
+        qint64 now = 0;
+        dog.onStatus(runningReport(10, 20), now);
+        // Reports keep coming with nothing moving: watch, then alert.
+        for (; now < 14 * 60000; now += 5000)
+            dog.tick(now);
+        QCOMPARE(dog.level(), QString("ok"));
+        for (; now < 16 * 60000; now += 5000)
+            dog.tick(now);
+        QCOMPARE(dog.level(), QString("watch"));
+        QCOMPARE(dog.reason(), QString("stalled"));
+        for (; now < 31 * 60000; now += 5000)
+            dog.tick(now);
+        QCOMPARE(dog.level(), QString("alert"));
+
+        // Moving on, or a filament change, resets the clock.
+        Watchdog moving;
+        now = 0;
+        moving.onStatus(runningReport(10, 20), now);
+        for (int i = 0; i < 100; ++i)
+            moving.onStatus(runningReport(10 + i / 5, 20 + i / 5), now += 60000);
+        QCOMPARE(moving.level(), QString("ok"));
+        Watchdog change;
+        auto purge = runningReport(10, 20);
+        purge.insert("stg_cur", 4);
+        change.onStatus(purge, 0);
+        for (now = 0; now < 60 * 60000; now += 5000)
+            change.tick(now);
+        QCOMPARE(change.level(), QString("ok"));
+
+        // A nozzle far below its target for a minute.
+        Watchdog cold;
+        auto chill = runningReport(10, 20);
+        chill.insert("nozzle_temper", 120.0);
+        cold.onStatus(chill, 0);
+        QCOMPARE(cold.level(), QString("watch"));
+        cold.tick(61000);
+        QCOMPARE(cold.level(), QString("alert"));
+        QCOMPARE(cold.reason(), QString("cold"));
+
+        // Nothing is judged while paused or finished.
+        Watchdog paused;
+        auto hold = runningReport(10, 20);
+        hold.insert("gcode_state", "PAUSE");
+        paused.onStatus(hold, 0);
+        paused.tick(3 * 60 * 60000);
+        QCOMPARE(paused.level(), QString("ok"));
+    }
+
+    // A picture with some texture, so changes in it show.
+    static QImage scene(int brightness, QRect clutter = {}) {
+        QImage image(192, 144, QImage::Format_RGB32);
+        image.fill(qRgb(brightness, brightness, brightness));
+        QPainter p(&image);
+        p.fillRect(QRect(70, 60, 50, 50), QColor(brightness + 90, brightness + 90, brightness + 90));
+        if (!clutter.isEmpty())
+            p.fillRect(clutter, QColor(250, 250, 250));
+        return image;
+    }
+
+    void watchdogSeesTheSceneChange() {
+        auto feed = [](Watchdog &dog, qint64 &now, int minutes, const QImage &image) {
+            for (int i = 0; i < minutes * 3; ++i)
+                dog.onFrame(image, now += 20000);
+        };
+        const QJsonObject report = runningReport(10, 20);
+
+        // A steady scene, however long, is fine.
+        Watchdog steady;
+        qint64 now = 0;
+        steady.onStatus(report, now);
+        feed(steady, now, 12, scene(60));
+        QCOMPARE(steady.level(), QString("ok"));
+        QVERIFY(steady.sceneChange() < 0.02);
+
+        // A tangle across much of the picture, held for a few samples.
+        Watchdog tangle;
+        now = 0;
+        tangle.onStatus(report, now);
+        feed(tangle, now, 7, scene(60));
+        feed(tangle, now, 2, scene(60, QRect(0, 15, 192, 66)));
+        QCOMPARE(tangle.level(), QString("alert"));
+        QCOMPARE(tangle.reason(), QString("scene"));
+
+        // A passing shadow (one sample) is not enough.
+        Watchdog shadow;
+        now = 0;
+        shadow.onStatus(report, now);
+        feed(shadow, now, 7, scene(60));
+        shadow.onFrame(scene(60, QRect(0, 15, 192, 66)), now += 20000);
+        feed(shadow, now, 1, scene(60));
+        QCOMPARE(shadow.level(), QString("ok"));
+
+        // The light switched on is not a change in the print...
+        Watchdog light;
+        now = 0;
+        light.onStatus(report, now);
+        feed(light, now, 7, scene(60));
+        feed(light, now, 3, scene(140));
+        QCOMPARE(light.level(), QString("ok"));
+
+        // ...and in the dark there is nothing to judge.
+        Watchdog dark;
+        now = 0;
+        dark.onStatus(report, now);
+        feed(dark, now, 12, scene(0).scaled(192, 144));
+        QCOMPARE(dark.level(), QString("ok"));
+    }
+
+    void watchdogLeavesThePreparationAlone() {
+        // Heating, levelling and cleaning, before the first layer, is not a fault.
+        auto prep = [](int layer) {
+            auto report = runningReport(layer, 0);
+            report.insert("nozzle_temper", 60.0);
+            report.insert("stg_cur", 1);
+            return report;
+        };
+        Watchdog dog;
+        qint64 now = 0;
+        dog.onStatus({{"gcode_state", "IDLE"}}, now);
+        auto heating = prep(0);
+        heating.insert("print_error", 0x0500C011);
+        dog.onStatus(heating, now += 1000);
+        for (int i = 0; i < 100; ++i)
+            dog.tick(now += 5000);
+        QCOMPARE(dog.level(), QString("ok"));
+        // Once the first layer is on, the same cold nozzle is a fault.
+        auto layerOne = prep(1);
+        layerOne.insert("stg_cur", 0);
+        dog.onStatus(layerOne, now += 1000);
+        dog.tick(now += 61000);
+        QCOMPARE(dog.reason(), QString("cold"));
+    }
+
+    void watchdogNoticesALeftoverOnThePlate() {
+        auto feed = [](Watchdog &dog, qint64 &now, int count, const QImage &image) {
+            for (int i = 0; i < count; ++i)
+                dog.onFrame(image, now += 20000);
+        };
+        auto prepare = [](Watchdog &dog, qint64 &now) {
+            dog.onStatus({{"gcode_state", "IDLE"}}, now);
+            dog.onStatus({{"gcode_state", "PREPARE"}}, now += 1000);
+        };
+
+        // A first layer teaches it what the empty plate looks like.
+        Watchdog dog;
+        QSignalSpy learned(&dog, &Watchdog::plateLearned);
+        QSignalSpy alerts(&dog, &Watchdog::alerted);
+        qint64 now = 0;
+        dog.onStatus(runningReport(1, 1), now);
+        feed(dog, now, 1, scene(60));
+        QCOMPARE(learned.size(), 1);
+
+        // The next print, empty plate (even with the light brighter): quiet.
+        prepare(dog, now);
+        feed(dog, now, 6, scene(60));
+        feed(dog, now, 6, scene(100));
+        QCOMPARE(dog.level(), QString("ok"));
+
+        // Something still on it, seen a few times in a row: told once.
+        dog.reset();
+        prepare(dog, now);
+        feed(dog, now, 2, scene(60, QRect(10, 20, 150, 90)));
+        QCOMPARE(dog.level(), QString("ok"));
+        feed(dog, now, 2, scene(60, QRect(10, 20, 150, 90)));
+        QCOMPARE(dog.level(), QString("alert"));
+        QCOMPARE(dog.reason(), QString("plate"));
+        QCOMPARE(alerts.size(), 1);
+
+        // With no empty plate known yet, there is nothing to compare with.
+        Watchdog fresh;
+        now = 0;
+        prepare(fresh, now);
+        feed(fresh, now, 6, scene(60, QRect(10, 20, 150, 90)));
+        QCOMPARE(fresh.level(), QString("ok"));
+    }
+
+    void printerCommandsNeedAnOnlinePrinter() {
+        // None of these may reach a printer that isn't connected, or in the demo.
+        QTemporaryDir dir;
+        Monitor backend(dir.filePath("printer.json"));
+        backend.applyReport({{"gcode_state", "RUNNING"}});
+        QVERIFY(!backend.pausePrint());
+        QVERIFY(!backend.toggleChamberLight());
+        backend.startDemo();
+        QVERIFY(!backend.pausePrint());
+        // The demo's made-up print is not watched.
+        QCOMPARE(backend.watchLevel(), QString("ok"));
+        backend.applyReport({{"gcode_state", "FAILED"}});
+        QCOMPARE(backend.watchLevel(), QString("ok"));
+    }
+
+    void alertShowsInTheWindow() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Monitor backend(dir.filePath("printer.json"));
+        Backend plate({dir.filePath("plate"), dir.filePath("none.json"), dir.filePath("inbox"),
+                       dir.filePath("sliced"), dir.filePath("printed")});
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &plate);
+        engine.rootContext()->setContextProperty("monitor", &backend);
+        engine.rootContext()->setContextProperty("startOnPrinter", true);
+        engine.addImageProvider("camera", backend.makeCameraProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *banner = item(window->contentItem(), "watchBanner");
+        QVERIFY(banner);
+        QVERIFY(!banner->isVisible());
+        backend.testAlert();
+        QTRY_VERIFY(banner->isVisible());
+        QCOMPARE(item(window->contentItem(), "watchText")->property("text").toString(), QString("⚠  Test alert"));
+        // Nothing to pause or stop without a running, connected print.
+        QVERIFY(!item(window->contentItem(), "abortButton")->isVisible());
+        backend.dismissAlert();
+        QTRY_VERIFY(!banner->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void watchdogKeysAnswerOnScreen() {
+        // The watchdog keys used to act silently unless the camera panel was open: the chip is always visible and
+        // every key shows a short message.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Monitor backend(dir.filePath("printer.json"));
+        Backend plate({dir.filePath("plate"), dir.filePath("none.json"), dir.filePath("inbox"),
+                       dir.filePath("sliced"), dir.filePath("printed")});
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &plate);
+        engine.rootContext()->setContextProperty("monitor", &backend);
+        engine.rootContext()->setContextProperty("startOnPrinter", true);
+        engine.addImageProvider("camera", backend.makeCameraProvider());
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *settings = window->findChild<QObject *>("printerView")->findChild<QObject *>("settings");
+        QTRY_VERIFY(settings->property("opened").toBool());
+        QMetaObject::invokeMethod(settings, "close");
+        QTRY_VERIFY(!settings->property("visible").toBool());      // the popup holds the keyboard until it has gone
+
+        auto *view = item(window->contentItem(), "printerView");
+        auto *chip = item(window->contentItem(), "watchChip");
+        auto *chipText = item(window->contentItem(), "watchChipText");
+        auto *toast = item(window->contentItem(), "toast");
+        QVERIFY(chip && chipText && toast);
+        QVERIFY(chip->isVisible());
+        QVERIFY(!toast->isVisible());
+        QCOMPARE(chipText->property("text").toString(), QString("Watchdog on"));
+        QCOMPARE(item(window->contentItem(), "lightChipText")->property("text").toString(), QString("Light off"));
+        // Each has its own dot: the watchdog green when on and red when off, the light yellow when on and grey when off.
+        auto *watchDot = item(window->contentItem(), "watchDot");
+        auto *lightDot = item(window->contentItem(), "lightDot");
+        QVERIFY(watchDot && lightDot);
+        const QColor greenDot = watchDot->property("color").value<QColor>();
+        const QColor greyDot = lightDot->property("color").value<QColor>();
+
+        QTest::keyClick(window, 'w');
+        QVERIFY(toast->isVisible());
+        QVERIFY(!backend.watching());
+        QCOMPARE(chipText->property("text").toString(), QString("Watchdog off"));
+        QCOMPARE(view->property("toast").toString(), QString("Watchdog off"));
+        QVERIFY(watchDot->property("color").value<QColor>() != greenDot);       // red now
+        QCOMPARE(watchDot->property("color").value<QColor>(), view->property("warning").value<QColor>());
+        QCOMPARE(lightDot->property("color").value<QColor>(), greyDot);
+        QTest::keyClick(window, 'w');
+        QVERIFY(backend.watching());
+        QCOMPARE(chipText->property("text").toString(), QString("Watchdog on"));
+        QCOMPARE(view->property("toast").toString(), QString("Watchdog on"));
+        QCOMPARE(watchDot->property("color").value<QColor>(), greenDot);
+
+        // Offline there is nothing to pause, light or abort, and each key still says so.
+        const QList<QPair<char, QString>> expected = {{'p', "Not possible right now"}, {'l', "Not possible right now"},
+                                                      {'d', "Alert dismissed"},
+                                                      {'c', "Camera panel shown"}, {'c', "Camera panel hidden"},
+                                                      {'u', "Remote view is off"}};
+        for (const auto &[key, text] : expected) {
+            QTest::keyClick(window, key);
+            QCOMPARE(view->property("toast").toString(), text);
+            QVERIFY(toast->isVisible());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!toast->isVisible(), 4000);       // and the message goes away by itself
     }
 
     void windowLoadsAndAnswersTheKeyboard() {
