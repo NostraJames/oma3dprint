@@ -131,6 +131,7 @@ void Backend::loadSettings() {
     m_supports = saved.value("supports").toBool(m_supports);
     m_plateType = qBound(0, int(plateTypes().indexOf(saved.value("plate").toString())), int(plateTypes().size()) - 1);
     m_slot = qBound(-1, saved.value("slot").toInt(m_slot), 3);
+    m_copies = qBound(1, saved.value("copies").toInt(1), 20);
     m_nozzleTemp = saved.value("nozzleTemp").toInt();
     m_bedTemp = saved.value("bedTemp").toInt();
     if (m_nozzleTemp < 150 || m_nozzleTemp > 300)
@@ -158,7 +159,7 @@ void Backend::saveSettings() {
     writeJson(m_paths.config + "/settings.json",
               {{"quality", m_qualityName}, {"filament", m_filamentName}, {"infill", m_infill},
                {"supports", m_supports}, {"plate", plateTypes().value(m_plateType)}, {"slot", m_slot},
-               {"tuned", m_tuned}, {"nozzleTemp", m_nozzleTemp}, {"bedTemp", m_bedTemp}});
+               {"tuned", m_tuned}, {"copies", m_copies}, {"nozzleTemp", m_nozzleTemp}, {"bedTemp", m_bedTemp}});
 }
 
 void Backend::settingChanged() {
@@ -210,6 +211,14 @@ void Backend::setInfill(int percent) {
     if (percent == m_infill)
         return;
     m_infill = percent;
+    settingChanged();
+}
+
+void Backend::setCopies(int count) {
+    count = qBound(1, count, 20);
+    if (count == m_copies)
+        return;
+    m_copies = count;
     settingChanged();
 }
 
@@ -664,6 +673,7 @@ void Backend::sliceModel() {
     job.infill = m_infill;
     job.supports = m_supports;
     job.tuned = m_tuned;
+    job.copies = m_copies;
     job.nozzleTemp = m_nozzleTemp;
     job.bedTemp = m_bedTemp;
     job.plateType = plateTypes().value(m_plateType);

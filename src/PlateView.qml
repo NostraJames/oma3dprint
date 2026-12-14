@@ -529,6 +529,8 @@ Item {
                 SettingValue { text: backend.qualities[backend.quality] || "—" }
                 Caption { text: qsTr("Filament") }
                 SettingValue { text: backend.filaments[backend.filament] || "—" }
+                Caption { visible: backend.copies > 1; text: qsTr("Copies") }
+                SettingValue { visible: backend.copies > 1; objectName: "copiesValue"; text: win.number(backend.copies) }
                 Caption { text: qsTr("Infill") }
                 SettingValue {
                     text: backend.supports ? qsTr("%1% · with supports").arg(win.number(backend.infill))
@@ -801,6 +803,16 @@ Item {
                 model: backend.filaments
                 currentIndex: backend.filament
                 onActivated: (index) => backend.filament = index
+                Material.roundedScale: theme.radius
+            }
+
+            Label { text: qsTr("Copies") }
+            SpinBox {
+                objectName: "copiesBox"
+                Layout.preferredHeight: win.px(52)
+                from: 1; to: 20
+                value: backend.copies
+                onValueModified: backend.copies = value
                 Material.roundedScale: theme.radius
             }
 

@@ -82,6 +82,9 @@ QStringList Slicer::arguments(const Engine &engine, const SliceJob &job, const Q
     // together as one object, where they were relative to each other.
     if (!ids.isEmpty())
         arguments << "--load-filament-ids" << ids.join(',') << "--assemble";
+    // One object, however many parts it was assembled from, cloned.
+    if (job.copies > 1)
+        arguments << "--clone-objects" << QString::number(job.copies);
     arguments << // Places the model in the middle of the plate, as it was exported;
                  // it isn't turned, so it prints standing the way it was modelled.
                  "--arrange" << "1"

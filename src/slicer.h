@@ -24,6 +24,8 @@ struct SliceJob {
     // OrcaSlicer's name for the plate: "Textured PEI Plate", "High Temp Plate"
     // (smooth PEI), "Cool Plate".
     QString plateType = "Textured PEI Plate";
+    // How many of the model go on the plate, arranged to fit together.
+    int copies = 1;
     // The filament's own temperatures, in °C, replaced when above 0: the
     // nozzle's, and the bed's for the plate chosen above (all layers).
     int nozzleTemp = 0;

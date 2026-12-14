@@ -146,6 +146,11 @@ holds a different material or colour, or two colours share a slot. Every colour
 uses the Filament setting's preset. An STL has no colours, so it always prints
 in one.
 
+**Copies.** Need four of the same part? Set **Copies** in the slicing settings
+(**E**), up to 20, and the slice arranges that many of the model on the plate
+together. The 3D view shows one until you slice; if they don't all fit, the
+slice fails with OrcaSlicer's "object out of bed" and you can lower the count.
+
 **Temperatures.** The slicing settings (**E**) show the nozzle and bed
 temperatures of the filament you picked (the bed's for the chosen plate). Change
 either and the slice uses yours, first layer and all; set it back to the
