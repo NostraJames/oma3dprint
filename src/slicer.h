@@ -34,6 +34,9 @@ struct SliceJob {
     // with its own filament (1, 2, ...), all with the `filament` preset. They
     // go to OrcaSlicer as STLs assembled into one object, in place of `model`.
     QVector<Mesh> parts;
+    // The model turned by Orient, written as an STL in place of `model`;
+    // empty when the model is sliced as loaded.
+    Mesh turned;
     // Where slice() wrote those STLs, for arguments().
     QStringList partFiles;
 };

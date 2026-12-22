@@ -816,6 +816,17 @@ Item {
                 Material.roundedScale: theme.radius
             }
 
+            Label { text: qsTr("Orientation") }
+            Button {
+                objectName: "orientButton"
+                Layout.fillWidth: true
+                Layout.preferredHeight: win.px(52)
+                enabled: backend.model === "ready"
+                text: backend.oriented ? qsTr("Undo orient") : qsTr("Orient for printing")
+                onClicked: backend.toggleOrient()
+                Material.roundedScale: theme.radius
+            }
+
             Label { text: qsTr("Infill") }
             RowLayout {
                 Layout.fillWidth: true

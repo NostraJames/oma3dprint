@@ -146,6 +146,11 @@ holds a different material or colour, or two colours share a slot. Every colour
 uses the Filament setting's preset. An STL has no colours, so it always prints
 in one.
 
+**Orient.** **Orient for printing** in the slicing settings turns the model onto
+the face that needs the least support, with a broad flat base and the lowest
+height, like Bambu Studio's Orient. Press it again (**Undo orient**) to put the
+model back as it was loaded.
+
 **Copies.** Need four of the same part? Set **Copies** in the slicing settings
 (**E**), up to 20, and the slice arranges that many of the model on the plate
 together. The 3D view shows one until you slice; if they don't all fit, the

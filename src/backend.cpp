@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include "orient.h"
+
 #include <QColor>
 #include <QDesktopServices>
 #include <QDir>
@@ -480,6 +482,7 @@ void Backend::openModel(const QString &path) {
     m_modelPath = absolute;
     m_previousModel.clear();
     m_mesh = {};
+    m_unoriented = {};
     m_meshGeometry.clear();
     m_path = {};
     m_toolpathGeometry.clear();
@@ -507,6 +510,32 @@ void Backend::openModel(const QString &path) {
             case MeshError::Empty: setModelState("empty"); break;
             case MeshError::MissingTool: setModelState("missingTool"); break;
             }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::toggleOrient() {
+    if (m_model != "ready" || m_slice == "slicing")
+        return;
+    m_slicer.cancel();
+    m_gcode.cancel();
+    const int generation = ++m_meshGeneration;
+    const bool undo = !m_unoriented.isEmpty();
+    const Mesh source = undo ? m_unoriented : m_mesh;
+    setModelState("loading");
+    m_pool.start([this, generation, undo, source] {
+        auto mesh = std::make_shared<Mesh>(undo ? source : placeOnBed(orientForPrinting(source)));
+        QMetaObject::invokeMethod(this, [this, generation, undo, source, mesh] {
+            if (generation != m_meshGeneration)
+                return;
+            m_unoriented = undo ? Mesh() : source;
+            m_mesh = std::move(*mesh);
+            m_meshGeometry.setMesh(m_mesh, bedCenter);
+            m_path = {};
+            m_toolpathGeometry.clear();
+            m_slicedFile.clear();
+            setSlice("idle");
+            setModelState("ready");
         }, Qt::QueuedConnection);
     });
 }
@@ -667,6 +696,9 @@ void Backend::sliceModel() {
     setSlice("slicing");
     SliceJob job;
     job.model = m_modelPath;
+    // A turned model reaches OrcaSlicer as the turned mesh, not the file.
+    if (oriented() && m_mesh.colors.size() <= 1)
+        job.turned = m_mesh;
     job.output = slicedPathFor(m_modelPath);
     job.quality = m_qualityName;
     job.filament = m_filamentName;

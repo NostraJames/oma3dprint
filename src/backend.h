@@ -58,6 +58,8 @@ class Backend : public QObject {
     // whether either was changed. A filament change puts them back.
     // How many of the model go on the plate (1 to 20).
     Q_PROPERTY(int copies READ copies WRITE setCopies NOTIFY settingsChanged)
+    // Whether the model has been turned by Orient since it was loaded.
+    Q_PROPERTY(bool oriented READ oriented NOTIFY modelChanged)
     Q_PROPERTY(int nozzleTemp READ nozzleTemp WRITE setNozzleTemp NOTIFY settingsChanged)
     Q_PROPERTY(int bedTemp READ bedTemp WRITE setBedTemp NOTIFY settingsChanged)
     Q_PROPERTY(bool tempsTuned READ tempsTuned NOTIFY settingsChanged)
@@ -148,6 +150,7 @@ public:
     void setPlateType(int index);
     void setSlot(int slot);
     int copies() const { return m_copies; }
+    bool oriented() const { return !m_unoriented.isEmpty(); }
     void setCopies(int count);
     int nozzleTemp() const;
     int bedTemp() const;
@@ -214,6 +217,9 @@ public:
 
     // Puts a model on the plate.
     Q_INVOKABLE void openModel(const QString &path);
+    // Turns the model to print best (least support, biggest flat base, lowest);
+    // calling it again puts the model back as it was loaded.
+    Q_INVOKABLE void toggleOrient();
     // Slices what's on the plate with the chosen settings.
     Q_INVOKABLE void sliceModel();
     Q_INVOKABLE void cancelSlice();
@@ -275,6 +281,8 @@ private:
     QString m_previousModel;
     QDateTime m_inboxSeen;
     Mesh m_mesh;
+    // The mesh as loaded, while Orient has turned it; empty otherwise.
+    Mesh m_unoriented;
     int m_meshGeneration = 0;
 
     int m_quality = -1, m_filament = -1;

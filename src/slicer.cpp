@@ -160,6 +160,13 @@ void Slicer::slice(const SliceJob &job) {
 
     SliceJob run = job;
     run.partFiles.clear();
+    if (!job.turned.isEmpty()) {
+        const QString file = m_work->filePath("turned.stl");
+        QFile turned(file);
+        if (!turned.open(QIODevice::WriteOnly) || turned.write(toBinaryStl(job.turned)) < 0)
+            return emit failed("cantWrite", outputDir);
+        run.model = file;
+    }
     if (job.parts.size() > 1) {
         for (int i = 0; i < job.parts.size(); ++i) {
             const QString file = m_work->filePath(QString("part_%1.stl").arg(i + 1));

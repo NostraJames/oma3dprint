@@ -1,3 +1,4 @@
+#include <QQuaternion>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -16,6 +17,7 @@
 #include <cstring>
 
 #include "backend.h"
+#include "orient.h"
 #include "monitor.h"
 #include "engine.h"
 #include "mesh.h"
@@ -491,6 +493,30 @@ private slots:
         again.setNozzleTemp(250);
         again.setFilament(0);
         QVERIFY(!again.tempsTuned());
+    }
+
+    void orientsAModelOntoItsFlatFace() {
+        // A 10 x 10 x 40 mm bar lying along x with a 10 x 40 face, then tipped
+        // 30 degrees: Orient lays it back on a broad face, lowest height.
+        Mesh bar;
+        const auto quad = [&bar](QVector3D a, QVector3D b, QVector3D c, QVector3D d) {
+            bar.corners << a << b << c << a << c << d;
+        };
+        const float x = 40, y = 10, z = 10;
+        quad({0, 0, 0}, {0, y, 0}, {x, y, 0}, {x, 0, 0});
+        quad({0, 0, z}, {x, 0, z}, {x, y, z}, {0, y, z});
+        quad({0, 0, 0}, {x, 0, 0}, {x, 0, z}, {0, 0, z});
+        quad({0, y, 0}, {0, y, z}, {x, y, z}, {x, y, 0});
+        quad({0, 0, 0}, {0, 0, z}, {0, y, z}, {0, y, 0});
+        quad({x, 0, 0}, {x, y, 0}, {x, y, z}, {x, 0, z});
+        const QQuaternion tip = QQuaternion::fromAxisAndAngle(QVector3D(1, 1, 0).normalized(), 30);
+        for (QVector3D &corner : bar.corners)
+            corner = tip.rotatedVector(corner);
+        bar.updateBounds();
+        QVERIFY(bar.size().z() > 25);
+        const Mesh turned = orientForPrinting(bar);
+        QCOMPARE(turned.triangleCount(), bar.triangleCount());
+        QVERIFY2(turned.size().z() < 10.5f, qPrintable(QString::number(turned.size().z())));
     }
 
     void clonesTheModelForCopies() {
