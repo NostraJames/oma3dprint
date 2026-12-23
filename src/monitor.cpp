@@ -529,14 +529,12 @@ QString Monitor::watchText(const QString &reason, int detail) const {
 }
 
 void Monitor::notifyAlert(const QString &reason, int detail) {
-    // High-confidence alerts pause the print by themselves: an error code, a
-    // nozzle that lost its heat, or the picture changing far more than a print
-    // explains (spaghetti, a part knocked off). Resume with P. "failed" needs
-    // nothing (the printer already stopped), and stalls/warnings only alert.
-    // OMA3DPRINT_NO_AUTOPAUSE=1 turns this off.
+    // Alerts only notify by default. OMA3DPRINT_AUTOPAUSE=1 opts in to pausing
+    // the print on an error code, a cold nozzle or a big picture change
+    // (spaghetti, a part knocked off). Resume with P.
     bool paused = false;
     if ((reason == "error" || reason == "cold" || reason == "scene")
-        && !qEnvironmentVariableIsSet("OMA3DPRINT_NO_AUTOPAUSE"))
+        && qEnvironmentVariableIsSet("OMA3DPRINT_AUTOPAUSE"))
         paused = pausePrint();
     // A desktop notification with the last picture, so the alert reaches
     // someone who isn't looking at the window.

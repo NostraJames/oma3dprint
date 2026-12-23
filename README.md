@@ -273,9 +273,9 @@ What it checks, all on your computer:
   and the camera panel says so, press <kbd>L</kbd>). Treat it as a second pair
   of eyes, not a guarantee.
 
-**Auto-pause:** a red alert for an error code, a cold nozzle or a big picture
-change pauses the print by itself (resume with <kbd>P</kbd>). Stalls, warnings
-and "failed" only alert. Set `OMA3DPRINT_NO_AUTOPAUSE=1` to turn it off.
+**Auto-pause (off by default):** alerts only notify and never touch the print.
+Pause yourself with <kbd>P</kbd>. Set `OMA3DPRINT_AUTOPAUSE=1` to let a red alert
+(error code, cold nozzle, big picture change) pause the print for you.
 
 The camera panel (<kbd>C</kbd>) shows the printer's own camera and the current
 picture-change number, which helps you judge how far to trust it. Press
